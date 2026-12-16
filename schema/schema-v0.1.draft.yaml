@@ -1,0 +1,110 @@
+# Open Dental Prescription — schema v0.1 (DRAFT)
+#
+# Borrador del formato abierto de prescripción dental en manos del paciente.
+# Derivado de un formulario real en papel (ver FIELD-MAPPING-prescripcion-real.md)
+# y del Dental Case Schema de Odontechs (ontología de casos).
+#
+# Licencia prevista: CC BY 4.0 (el schema); el código de referencia: Apache 2.0 / MPL 2.0
+# — pendiente de confirmar con Mozilla antes del envío de la LOI.
+# Este archivo es un modelo conceptual en YAML legible; la versión publicada
+# será JSON Schema + contexto de credencial verificable W3C.
+
+meta:
+  schema: "open-dental-prescription"
+  version: "0.1.0-draft"
+  status: "draft — co-designed with pilot clinics and labs"
+  language-support: [ca, es, en]
+  notation: "FDI"          # notación dental (odontograma)
+  license: "CC BY 4.0 (draft; final TBD)"
+
+# ── Identidad del prescriptor ───────────────────────────────
+dentist:
+  name:            { type: string,  required: true,  example: "Dr. Rossetti" }        # ficticio en ejemplos públicos
+  licenseNumber:   { type: string,  required: true,  note: "nº de colegiado (Nº Col. del papel). El papel lo deja vacío; el schema lo exige." }
+  clinic:
+    name:          { type: string,  required: true }
+    address:       { type: string, required: false }
+    taxId:         { type: string, required: false }
+
+# ── Paciente ────────────────────────────────────────────────
+# La copia del paciente viaja como credencial verificable W3C.
+# El laboratorio solo necesita un identificador verificado, no el historial.
+patient:
+  displayName:     { type: string,  required: false, example: "R. P. R." }
+  localReference:  { type: string,  required: false, note: "nº de historia interno de la clínica" }
+  verifiedBy:      { type: vc-credential, required: false, note: "credencial W3C; camino a la cartera EUDI" }
+
+# ── El caso ─────────────────────────────────────────────────
+case:
+  caseId:          { type: string,  required: true,  note: "generado por el emisor" }
+  receivedAt:      { type: date,    required: true,  note: "data entrada" }
+  dueDate:         { type: date,    required: true,  note: "data sortida — el papel la deja vacía; aquí es obligatoria" }
+  priority:        { type: enum, values: [routine, urgent], required: false }
+
+  workType:        { type: enum, required: true, note: "campo condicional: habilita requisitos por tipo" }
+  # values: bridge | crown | implantRestoration | denture | aligner | splint | customTray | other
+
+  teeth:           { type: array, items: fdi-tooth, required: true, example: "[13, 14, 15]" }
+  # FDI 11–48; el odontograma del papel ya usa FDI.
+
+  shade:
+    guide:         { type: enum, values: [vitaClassical, vitaMaster, chromascop, other], default: vitaClassical }
+    zones:                        # el diagrama del papel divide el diente en 3 zonas
+      cervical:    { type: string, required: false, example: "A2" }
+      middle:      { type: string, required: false, example: "A2" }
+      incisal:     { type: string, required: false, example: "A2" }
+    characterizations: { type: array, items: string, required: false }   # e.g. "opalescencia", "decalcificación"
+
+  material:
+    substructure:  { type: string, required: conditional, note: "p.ej. metal, zirconio, PFM, monolítico" }
+    veneering:     { type: string, required: false }
+
+  implants:                        # ⚠️ EL hueco del papel: "sobre implants" sin referencias
+    requiredWhen: "workType in [bridge, crown, implantRestoration] con dientes sobre implante"
+    items:
+      - tooth:         { type: fdi-tooth }
+        system:        { type: string, required: true,  note: "marca (Nobel, Straumann, MIS…)" }
+        model:         { type: string, required: true,  note: "ref. del implante" }
+        platform:      { type: string, required: false }
+        diameter:      { type: string, required: false }
+        length:        { type: string, required: false }
+        retention:     { type: enum, values: [screwRetained, cementRetained], required: false }
+
+  occlusion:
+    antagonist:    { type: enum, values: [natural, restoration, unknown], required: false }
+    scheme:        { type: string, required: false }
+
+  stages:                          # vocabulario tomado del formulario real
+    customTrays:           { type: date, required: false, note: "cubetes ind." }
+    metal:                  { type: date, required: false, note: "estructura metálica" }
+    metalTryIn:             { type: date, required: false, note: "prova metall" }
+    biscuitTryIn:           { type: date, required: false, note: "prova biscuit" }
+    frameworkTryIn:         { type: date, required: false, note: "prova esq." }
+    verticalDimensionTryIn: { type: date, required: false, note: "prova dimensió v." }
+    aestheticTryIns:        { type: array, items: date, max: 3, required: false, note: "prova estètica 1–3" }
+
+  notes:            { type: text, required: false, note: "instrucción libre; el paper: 'Pont de 13 a 15 sobre Implants'" }
+
+# ── Adjuntos ────────────────────────────────────────────────
+attachments:
+  items:
+    - kind:        { type: enum, values: [intraoralScan, photo, radiograph, designFile, other] }
+      format:      { type: enum, values: [stl, ply, jpg, png, dcm, other] }
+      reference:   { type: uri, note: "URI verificable; escaneos protegidos con re-encriptado por proxy" }
+      hash:        { type: string, note: "integridad del archivo" }
+
+# ── Firma y verificabilidad ─────────────────────────────────
+signature:
+  type: "W3C Verifiable Credential"
+  issuer: "la clínica / el dentista"
+  subject: "el paciente"              # el paciente es el titular de su copia
+  proof:  { type: linkedDataProof, required: true, note: "sustituye a 'Signatura ó segell'" }
+
+traceability:                          # requisito MDR de producto a medida
+  manufacturedBy: { type: string, required: false }
+  materialsUsed:  { type: array, items: string, required: false }
+  status:         { type: enum, values: [received, inProduction, inTryIn, delivered], required: false }
+
+consent:
+  patientCopyIssued: { type: boolean, required: true, note: "el estándar exige que el paciente reciba su copia" }
+  dataProcessing:    { type: uri, required: false, note: "referencia a la política de privacidad" }

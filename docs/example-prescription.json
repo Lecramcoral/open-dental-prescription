@@ -1,0 +1,80 @@
+{
+  "$comment": "Open Dental Prescription — fictitious example instance. All names, identifiers, implant systems and data are invented; any resemblance to real persons or clinics is coincidental.",
+  "meta": {
+    "schema": "open-dental-prescription",
+    "version": "0.1.0-draft",
+    "language": "ca"
+  },
+  "dentist": {
+    "name": "Dra. Anna Puig",
+    "licenseNumber": "CO-08-12345",
+    "clinic": {
+      "name": "Clínica Dentsom Example",
+      "address": "Carrer Fictici 1, 08001 Barcelona",
+      "taxId": "B00000000"
+    }
+  },
+  "patient": {
+    "displayName": "M. G.",
+    "localReference": "21078"
+  },
+  "case": {
+    "caseId": "ODP-2027-000001",
+    "receivedAt": "2027-03-01",
+    "dueDate": "2027-03-10",
+    "priority": "routine",
+    "workType": "bridge",
+    "teeth": [13, 14, 15],
+    "shade": {
+      "guide": "vitaClassical",
+      "zones": { "cervical": "A2", "middle": "A2", "incisal": "A3" }
+    },
+    "material": {
+      "substructure": "zirconia",
+      "veneering": "feldspathic porcelain"
+    },
+    "implants": [
+      {
+        "tooth": 13,
+        "system": "Example Implant System",
+        "model": "EXI-43",
+        "platform": "EX-regular-platform",
+        "diameter": "4.3 mm",
+        "length": "10 mm",
+        "retention": "screwRetained"
+      },
+      {
+        "tooth": 15,
+        "system": "Example Implant System",
+        "model": "EXI-43",
+        "platform": "EX-regular-platform",
+        "diameter": "4.3 mm",
+        "length": "11.5 mm",
+        "retention": "screwRetained"
+      }
+    ],
+    "occlusion": { "antagonist": "natural" },
+    "stages": { "metalTryIn": "2027-03-05" },
+    "notes": "Pont de 13 a 15 sobre dos implants (bridge from 13 to 15 on two implants)."
+  },
+  "attachments": [
+    {
+      "kind": "intraoralScan",
+      "format": "stl",
+      "reference": "https://example.org/odp/scans/abc123.stl",
+      "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "signature": {
+    "$comment": "In production this is a W3C Verifiable Credential issued by the clinic, with the patient as subject. Omitted here for brevity.",
+    "type": "W3C Verifiable Credential",
+    "issuer": "did:example:clinic123",
+    "subject": "did:example:patient456"
+  },
+  "traceability": {
+    "status": "received"
+  },
+  "consent": {
+    "patientCopyIssued": true
+  }
+}
