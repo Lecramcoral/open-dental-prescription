@@ -54,6 +54,7 @@
       }
     ],
     "occlusion": { "antagonist": "natural" },
+    "delivery": { "to": "prescribingClinic" },
     "stages": { "metalTryIn": "2027-03-05" },
     "notes": "Pont de 13 a 15 sobre dos implants (bridge from 13 to 15 on two implants)."
   },

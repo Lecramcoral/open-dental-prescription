@@ -69,6 +69,16 @@ test('clinical sense: dates, implant positions, bridge continuity, patient copy'
   assert.ok(codes(validatePrescription(noRefs).warnings).includes('implantsMentionedNoReferences'));
 });
 
+test('delivery: to the prescribing clinic by default; another clinic needs an address', () => {
+  const d = clone(example);
+  assert.equal(d.case.delivery.to, 'prescribingClinic');
+  d.case.delivery = { to: 'otherClinic' };
+  const r = validatePrescription(d);
+  assert.ok(r.errors.some((e) => e.code === 'required' && e.path === 'case.delivery.address'), JSON.stringify(r.errors));
+  d.case.delivery.address = 'Carrer Fictici 2, 08002 Barcelona';
+  assert.equal(validatePrescription(d).valid, true);
+});
+
 test('FDI helpers', () => {
   assert.deepEqual(expandRange(13, 15), [15, 14, 13]);
   assert.deepEqual(expandRange(12, 22), [12, 11, 21, 22]);

@@ -123,6 +123,19 @@
           "description": "THE gap on paper: 'on implants' with no references. One entry per implant.",
           "items": { "$ref": "#/$defs/implant" }
         },
+        "delivery": {
+          "type": "object",
+          "description": "Where the laboratory delivers the finished device. Only the dentist can fit it, so by default it goes back to the prescribing clinic — the patient still chooses the laboratory.",
+          "required": ["to"],
+          "additionalProperties": false,
+          "patternProperties": { "^x-": {} },
+          "properties": {
+            "to": { "enum": ["prescribingClinic", "otherClinic"], "default": "prescribingClinic" },
+            "address": { "type": "string", "description": "Required when the device goes to a clinic other than the prescriber's." }
+          },
+          "if": { "type": "object", "properties": { "to": { "const": "otherClinic" } }, "required": ["to"] },
+          "then": { "required": ["address"], "properties": { "address": { "type": "string", "minLength": 1, "pattern": "\\S" } } }
+        },
         "occlusion": {
           "type": "object",
           "additionalProperties": false,

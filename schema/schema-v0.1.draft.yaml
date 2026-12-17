@@ -74,6 +74,10 @@ case:
         length:        { type: string, required: false }
         retention:     { type: enum, values: [screwRetained, cementRetained], required: false }
 
+  delivery:                        # the patient chooses the lab; the lab delivers to the dentist, who fits it
+    to:            { type: enum, values: [prescribingClinic, otherClinic], default: prescribingClinic }
+    address:       { type: string, required: conditional, note: "required when to = otherClinic" }
+
   occlusion:
     antagonist:    { type: enum, values: [natural, restoration, unknown], required: false }
     scheme:        { type: string, required: false }

@@ -133,6 +133,7 @@ function emptyDraft() {
       caseId: newCaseId(), receivedAt: todayIso(), dueDate: '', priority: 'routine', workType: '', teeth: [],
       shade: { guide: 'vitaClassical', zones: { cervical: '', middle: '', incisal: '' } },
       material: { substructure: '', veneering: '' }, implants: [], antagonist: '', notes: '',
+      delivery: { to: 'prescribingClinic', address: '' },
     },
     attachments: [],
     consent: true,
@@ -156,6 +157,7 @@ const state = {
   exampleIndex: 0,
 };
 
+if (!state.draft.case.delivery) state.draft.case.delivery = { to: 'prescribingClinic', address: '' }; // drafts saved before v0.1 added delivery
 const saveDraft = () => store.set('odp.draft', state.draft);
 const saveClinic = () => store.set('odp.clinic', state.clinic);
 const saveWallet = () => store.set('odp.wallet', state.wallet);
@@ -199,6 +201,7 @@ function buildPrescription() {
       material: Object.keys(material).length ? material : '',
       implants,
       occlusion: c.antagonist ? { antagonist: c.antagonist } : '',
+      delivery: c.delivery?.to ? nonEmpty({ to: c.delivery.to, address: c.delivery.to === 'otherClinic' ? c.delivery.address.trim() : '' }) : '',
       notes: c.notes.trim(),
     }),
     ...(d.attachments.length ? { attachments: d.attachments } : {}),
@@ -221,6 +224,7 @@ function draftFromPrescription(p) {
     material: { substructure: '', veneering: '', ...(c.material ?? {}) },
     implants: (c.implants ?? []).map((i) => ({ tooth: i.tooth, system: i.system ?? '', model: i.model ?? '', platform: i.platform ?? '', diameter: i.diameter ?? '', length: i.length ?? '', retention: i.retention ?? '' })),
     antagonist: c.occlusion?.antagonist ?? '',
+    delivery: { to: c.delivery?.to ?? 'prescribingClinic', address: c.delivery?.address ?? '' },
     notes: c.notes ?? '',
   });
   d.attachments = p.attachments ?? [];
@@ -292,6 +296,14 @@ function findingsList(result) {
     ...result.warnings.map((w) => h('li', { class: 'warn' }, findingText(w, 'warn'))),
   ];
   return items.length ? h('ul', { class: 'findings' }, items) : null;
+}
+
+function deliveryText(p) {
+  const d = p?.case?.delivery;
+  if (!d) return null;
+  if (d.to === 'otherClinic') return `${t('dt_otherClinic')}: ${d.address ?? ''}`;
+  const clinic = p.dentist?.clinic ?? {};
+  return [clinic.name, clinic.address].filter(Boolean).join(' · ') || t('dt_prescribingClinic');
 }
 
 function workSummary(p) {
@@ -534,6 +546,12 @@ function prescriptionCard() {
         h('textarea', { rows: 3, value: c.notes, oninput: (e) => { c.notes = e.target.value; saveDraft(); refreshChecks(); } }),
         field(t('occlusion'), select([['', '—'], ['natural', t('ant_natural')], ['restoration', t('ant_restoration')], ['unknown', t('ant_unknown')]], c.antagonist, (v) => { c.antagonist = v; saveDraft(); refreshChecks(); })))),
 
+    h('fieldset', null, h('legend', null, t('delivery')),
+      h('p', { class: 'muted small' }, t('deliveryHelp')),
+      h('div', { class: 'row2' },
+        field(t('deliverTo'), select([['prescribingClinic', t('dt_prescribingClinic')], ['otherClinic', t('dt_otherClinic')]], c.delivery.to, (v) => { c.delivery.to = v; saveDraft(); render(); })),
+        c.delivery.to === 'otherClinic' ? field(t('deliveryAddress'), inputFor(c.delivery, 'address')) : null)),
+
     h('fieldset', null, h('legend', null, t('attachments')),
       h('p', { class: 'muted small' }, t('attachmentsHelp')),
       d.attachments.length ? h('ul', { class: 'attach-list' }, d.attachments.map((a, i) => h('li', null,
@@ -639,6 +657,7 @@ function prescriptionItem(item) {
         c.implants?.length ? [h('dt', null, t('implants')), h('dd', null, c.implants.map((i) => `${i.tooth}: ${[i.system, i.model].filter(Boolean).join(' ')}`).join(' · '))] : null,
         c.material ? [h('dt', null, t('material')), h('dd', null, [c.material.substructure, c.material.veneering].filter(Boolean).join(' · '))] : null,
         h('dt', null, t('readyBy')), h('dd', null, fmtDate(c.dueDate)),
+        deliveryText(p) ? [h('dt', null, t('patientDelivery')), h('dd', null, deliveryText(p))] : null,
         h('dt', null, t('caseId')), h('dd', null, h('code', null, c.caseId))),
       mine
         ? h('div', { class: 'share' },
@@ -749,7 +768,8 @@ function workOrder(r) {
         h('p', null, [p.patient?.displayName, p.patient?.localReference ? `#${p.patient.localReference}` : null].filter(Boolean).join(' · ') || '—', h('br'), h('code', { class: 'tiny' }, shortDid(r.holder ?? r.subjectDid))),
         h('h4', null, t('material')),
         h('p', null, [c.material?.substructure, c.material?.veneering].filter(Boolean).join(' · ') || '—'),
-        c.occlusion?.antagonist ? [h('h4', null, t('occlusion')), h('p', null, t(`ant_${c.occlusion.antagonist}`))] : null),
+        c.occlusion?.antagonist ? [h('h4', null, t('occlusion')), h('p', null, t(`ant_${c.occlusion.antagonist}`))] : null,
+        deliveryText(p) ? [h('h4', null, t('deliverTo')), h('p', null, deliveryText(p))] : null),
       h('div', null,
         h('h4', null, `${t('teeth')}: ${formatTeeth(c.teeth ?? [])}`),
         odontogram({ selected: c.teeth ?? [], implants: (c.implants ?? []).map((i) => i.tooth), readOnly: true })),

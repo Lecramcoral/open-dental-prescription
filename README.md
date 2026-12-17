@@ -10,6 +10,15 @@ This repository defines an **open, machine-readable format** for dental prescrip
 - The **patient** keeps a copy they control — with a path to the EU Digital Identity Wallet (W3C Verifiable Credentials).
 - Any **laboratory** can read it and produce from it. No vendor lock-in.
 
+## How a case flows
+
+1. **The dentist prescribes.** After examining the patient, the dentist writes and signs the prescription. In Spain only a dentist can prescribe a dental prosthesis and fit it in the mouth.
+2. **The patient chooses the laboratory.** The patient receives their own copy and decides which laboratory will make the device.
+3. **The laboratory makes it and delivers it to the clinic.** The lab verifies the prescription, makes the device and delivers it to the prescribing clinic — or to another clinic the prescription names (`case.delivery`) — with the declaration every custom-made medical device must carry.
+4. **The dentist fits it; the patient keeps the record.** The patient keeps the prescription and its traceability: who made the device, with which materials and when.
+
+The format does not take the dentist out of the loop. It makes the patient's choice of laboratory, and the record of what was made, explicit and portable.
+
 ## Status
 
 **v0.1 draft — with a working reference implementation.** Two dental clinics and two dental laboratories in Catalonia are lined up to co-design and pilot the format, covering prosthetics, orthodontics and splints with two different intraoral-scanner vendors. We are testing it with patients who would otherwise have no access to dental treatment, and giving them that access.
