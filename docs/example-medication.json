@@ -1,0 +1,63 @@
+{
+  "$comment": "Open Dental Prescription — fictitious example: the patient's copy of a medication prescription. It links to the official prescription and does not replace it. All names, codes and data are invented.",
+  "meta": {
+    "schema": "open-dental-prescription",
+    "version": "0.2.0-draft",
+    "language": "ca"
+  },
+  "prescriptionType": "medication",
+  "dentist": {
+    "name": "Dra. Anna Puig",
+    "licenseNumber": "CO-08-12345",
+    "clinic": {
+      "name": "Clínica Dentsom Example",
+      "address": "Carrer Fictici 1, 08001 Barcelona"
+    }
+  },
+  "patient": {
+    "displayName": "M. G.",
+    "localReference": "21078",
+    "verifiedBy": "did:example:patient456"
+  },
+  "medication": {
+    "officialPrescription": {
+      "system": "privateElectronic",
+      "reference": "EXAMPLE-CVE-0000-0000",
+      "issuedAt": "2027-03-01"
+    },
+    "indication": "Dolor i prevenció d'infecció després de l'extracció del 36",
+    "items": [
+      {
+        "name": "Amoxicil·lina",
+        "strength": "750 mg",
+        "form": "comprimits",
+        "dose": "1 comprimit",
+        "frequency": "cada 8 h",
+        "duration": "7 dies"
+      },
+      {
+        "name": "Ibuprofè",
+        "strength": "600 mg",
+        "form": "comprimits",
+        "dose": "1 comprimit",
+        "frequency": "cada 8 h",
+        "duration": "3 dies",
+        "asNeeded": true,
+        "instructions": "Només si hi ha dolor, amb menjar"
+      },
+      {
+        "name": "Clorhexidina",
+        "strength": "0,12 %",
+        "form": "col·lutori",
+        "dose": "15 ml",
+        "frequency": "cada 12 h",
+        "duration": "10 dies",
+        "instructions": "Esbandir 30 segons sense empassar"
+      }
+    ]
+  },
+  "consent": {
+    "patientCopyIssued": true,
+    "patientCopyChannel": "wallet"
+  }
+}

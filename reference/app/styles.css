@@ -88,7 +88,8 @@ input:focus, select:focus, textarea:focus, button:focus-visible, .btn:focus-visi
 .row4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .row-notes { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 10px; align-items: start; }
 .with-btn { display: flex; gap: 6px; }
-.with-btn input { flex: 1; }
+.with-btn input { flex: 1; min-width: 140px; }
+.row3 .with-btn { flex-wrap: wrap; }
 .check { display: flex; gap: 8px; align-items: center; margin: 12px 0 4px; font-weight: 600; }
 .check input { width: auto; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -208,4 +209,33 @@ pre.code { background: #0f1720; color: #d8e1ea; border-radius: 10px; padding: 12
   .row4, .row2 { grid-template-columns: minmax(0, 1fr); }
   .top { flex-direction: column; align-items: flex-start; }
   .tooth { width: 27px; height: 32px; font-size: .7rem; }
+}
+
+/* v0.2: kinds of prescription, arches, medication, the patient's copy */
+.radio-row { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+.radio-row .check { margin: 4px 0; }
+.choice { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; cursor: pointer; font-weight: 600; background: var(--card); }
+.choice input { width: auto; margin: 0; }
+.choice.on { border-color: var(--primary); background: var(--primary-soft); }
+fieldset.copy { border-color: var(--primary); }
+select.compact { width: auto; padding: 5px 8px; font-size: .85rem; }
+table.meds td input { min-width: 82px; }
+table.meds td input.wide { min-width: 150px; }
+table.meds td.center { text-align: center; }
+table.meds.ro td { white-space: normal; }
+.print-copy { display: none; }
+
+@media print {
+  body.printing > *:not(#print-copy) { display: none !important; }
+  body.printing #print-copy { display: block; }
+  body { background: #fff; }
+  .print-copy { font-size: 11pt; color: #000; max-width: 180mm; margin: 0 auto; }
+  .print-copy header { border-bottom: 2px solid #000; padding-bottom: 6px; margin-bottom: 10px; }
+  .print-copy h1 { font-size: 15pt; }
+  .print-copy h2 { font-size: 13pt; margin: 12px 0 4px; }
+  .print-copy .note { background: none; border: 1px solid #000; color: #000; }
+  .print-copy footer { margin-top: 16px; border-top: 1px solid #000; padding-top: 6px; }
+  .print-copy .tiny { font-size: 8pt; }
+  .print-copy table { border-collapse: collapse; width: 100%; }
+  .print-copy th, .print-copy td { border: 1px solid #999; padding: 4px 6px; text-align: left; }
 }

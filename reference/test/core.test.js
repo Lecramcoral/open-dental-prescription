@@ -11,14 +11,77 @@ import { expandRange, isContiguous, formatTeeth, toothName } from '../src/fdi.js
 import { generateIdentity, sha256Hex } from '../src/crypto.js';
 import { issuePrescription, presentToLab, verifyPresentation, verifyShared } from '../src/credentials.js';
 
-const example = JSON.parse(readFileSync(new URL('../../docs/example-prescription.json', import.meta.url), 'utf8'));
+const load = (name) => JSON.parse(readFileSync(new URL(`../../docs/${name}`, import.meta.url), 'utf8'));
+const example = load('example-prescription.json');
+const medicationExample = load('example-medication.json');
+const guideExample = load('example-surgical-guide.json');
+/** The example, issued to a given patient wallet. */
+const forPatient = (doc, did) => ({ ...structuredClone(doc), patient: { ...doc.patient, verifiedBy: did } });
 const clone = (x) => structuredClone(x);
 const codes = (list) => list.map((f) => f.code);
 
-test('the published example validates', () => {
-  const r = validatePrescription(example);
+test('the published examples validate', () => {
+  for (const doc of [example, medicationExample, guideExample]) {
+    const r = validatePrescription(doc);
+    assert.equal(r.valid, true, JSON.stringify(r.errors));
+    assert.equal(r.version, '0.2');
+    assert.deepEqual(r.warnings, []);
+  }
+});
+
+test('v0.1 documents are still understood', () => {
+  const old = structuredClone(example);
+  old.meta.version = '0.1.0-draft';
+  delete old.prescriptionType;
+  delete old.case.delivery;
+  delete old.patient.verifiedBy;
+  old.consent = { patientCopyIssued: true };
+  const r = validatePrescription(old);
+  assert.equal(r.version, '0.1');
   assert.equal(r.valid, true, JSON.stringify(r.errors));
-  assert.deepEqual(r.warnings, []);
+});
+
+test('the patient copy is mandatory; a digital copy needs the wallet', () => {
+  const noCopy = structuredClone(example);
+  noCopy.consent.patientCopyIssued = false;
+  assert.ok(validatePrescription(noCopy).errors.some((e) => e.path === 'consent.patientCopyIssued'));
+  const noChannel = structuredClone(example);
+  delete noChannel.consent.patientCopyChannel;
+  assert.ok(validatePrescription(noChannel).errors.some((e) => e.path === 'consent.patientCopyChannel'));
+  const noWallet = structuredClone(example);
+  delete noWallet.patient.verifiedBy;
+  assert.ok(validatePrescription(noWallet).errors.some((e) => e.path === 'patient.verifiedBy'));
+  noWallet.consent.patientCopyChannel = 'printed';
+  assert.equal(validatePrescription(noWallet).valid, true);
+});
+
+test('each kind carries its own block only', () => {
+  const both = structuredClone(example);
+  both.medication = structuredClone(medicationExample.medication);
+  assert.equal(validatePrescription(both).valid, false);
+  const med = structuredClone(medicationExample);
+  delete med.medication.officialPrescription.reference;
+  assert.ok(validatePrescription(med).errors.some((e) => e.path === 'medication.officialPrescription.reference'));
+  delete med.medication.items[0].duration;
+  assert.ok(validatePrescription(med).warnings.some((w) => w.code === 'medicationIncomplete'));
+});
+
+test('appliances: teeth or whole arches; surgical guides need implants, CBCT and scan', () => {
+  const splint = structuredClone(example);
+  Object.assign(splint.case, { workType: 'splint' });
+  delete splint.case.teeth;
+  delete splint.case.implants;
+  delete splint.case.material;
+  splint.case.notes = 'Night guard';
+  assert.ok(validatePrescription(splint).errors.some((e) => e.code === 'teethOrArches'));
+  splint.case.arches = ['upper'];
+  assert.equal(validatePrescription(splint).valid, true);
+  const guide = structuredClone(guideExample);
+  delete guide.attachments;
+  const r = validatePrescription(guide);
+  assert.deepEqual(r.warnings.map((w) => w.code).sort(), ['surgicalGuideNeedsCbct', 'surgicalGuideNeedsScan']);
+  delete guide.case.implants;
+  assert.ok(validatePrescription(guide).errors.some((e) => e.path === 'case.implants'));
 });
 
 test('structure: missing due date, bad tooth, bad shade, unknown field', () => {
@@ -51,16 +114,14 @@ test('conditional fields: implant restoration needs implants, fixed work needs m
   assert.equal(validatePrescription(splint).valid, true);
 });
 
-test('clinical sense: dates, implant positions, bridge continuity, patient copy', () => {
+test('clinical sense: dates, implant positions, bridge continuity', () => {
   const d = clone(example);
   d.case.dueDate = '2027-02-01';
   d.case.implants[0].tooth = 16;
   d.case.teeth = [13, 15, 16];
-  d.consent.patientCopyIssued = false;
   const r = validatePrescription(d);
   assert.ok(codes(r.errors).includes('dueBeforeReceived'));
   assert.ok(codes(r.warnings).includes('bridgeNotContiguous'));
-  assert.ok(codes(r.warnings).includes('patientCopyNotIssued'));
   const notInCase = clone(example);
   notInCase.case.implants[1].tooth = 16;
   assert.ok(codes(validatePrescription(notInCase).errors).includes('implantToothNotInCase'));
@@ -133,17 +194,41 @@ test('intake (EN): zones, urgency; numbers that are not teeth are ignored', () =
   assert.equal(ages.prescription.case.dueDate, '2027-02-27');
 });
 
-test('intake: full-arch appliances', () => {
+test('intake: appliances by arch and the other device types', () => {
   const r = parseIntake('Fèrula de descàrrega superior', { today });
   assert.equal(r.prescription.case.workType, 'splint');
-  assert.equal(r.prescription.case.teeth.length, 16);
+  assert.deepEqual(r.prescription.case.arches, ['upper']);
   assert.ok(r.missing.includes('dueDate'));
+  const cases = [
+    ['Dispositivo de avance mandibular (DAM) para apnea, ambas arcadas', 'sleepApneaDevice'],
+    ['Fèrula de contenció inferior', 'retainer'],
+    ['Protector bucal esportiu superior', 'sportsGuard'],
+    ['Corona provisional en 21, PMMA', 'provisional'],
+    ['Carillas 12 a 22 disilicato B1', 'veneer'],
+    ['Esquelético inferior con retenedores en 34 y 44', 'partialDenture'],
+    ['Guia quirúrgica per a implants a 36 i 46', 'surgicalGuide'],
+  ];
+  for (const [text, type] of cases) assert.equal(parseIntake(text, { today }).prescription.case.workType, type, text);
+  assert.deepEqual(parseIntake('Carillas 12 a 22', { today }).prescription.case.teeth, [11, 12, 21, 22]);
+});
+
+test('intake: medication lines become a medication copy that still needs the official prescription', () => {
+  const r = parseIntake('Amoxicil·lina 750 mg 1 comprimit cada 8 h durant 7 dies + Ibuprofè 600 si dolor cada 8h 3 dies', { today });
+  assert.equal(r.prescription.prescriptionType, 'medication');
+  const [amox, ibu] = r.prescription.medication.items;
+  assert.deepEqual(amox, { name: 'Amoxicil·lina', strength: '750 mg', form: 'comprimit', dose: '1 comprimit', frequency: 'cada 8 h', duration: '7 dies' });
+  assert.equal(ibu.strength, '600 mg');
+  assert.equal(ibu.asNeeded, true);
+  assert.ok(r.missing.includes('officialPrescription'));
+  const mixed = parseIntake('Corona 36 zirconi A3 i amoxicil·lina 750', { today });
+  assert.equal(mixed.prescription.prescriptionType, 'customDevice');
+  assert.equal(mixed.alsoMedication, true);
 });
 
 test('credential: issue → patient shares with one lab → lab verifies', async () => {
   const clinic = await generateIdentity();
   const patient = await generateIdentity();
-  const { jwt } = await issuePrescription({ prescription: example, issuer: { ...clinic, name: 'Clinic' }, subjectDid: patient.did });
+  const { jwt } = await issuePrescription({ prescription: forPatient(example, patient.did), issuer: { ...clinic, name: 'Clinic' }, subjectDid: patient.did });
   const shared = await presentToLab({ vcJwt: jwt, holder: patient, audience: 'Lab A' });
   const r = await verifyPresentation(shared.jwt, { audience: 'Lab A' });
   assert.equal(r.ok, true, JSON.stringify(r.checks));
@@ -156,7 +241,7 @@ test('credential: someone else cannot present the patient\'s prescription', asyn
   const clinic = await generateIdentity();
   const patient = await generateIdentity();
   const other = await generateIdentity();
-  const { jwt } = await issuePrescription({ prescription: example, issuer: clinic, subjectDid: patient.did });
+  const { jwt } = await issuePrescription({ prescription: forPatient(example, patient.did), issuer: clinic, subjectDid: patient.did });
   const shared = await presentToLab({ vcJwt: jwt, holder: other, audience: 'Lab A' });
   const r = await verifyPresentation(shared.jwt);
   assert.equal(r.ok, false);
@@ -166,7 +251,7 @@ test('credential: someone else cannot present the patient\'s prescription', asyn
 test('credential: tampering, wrong audience and invalid prescriptions are caught', async () => {
   const clinic = await generateIdentity();
   const patient = await generateIdentity();
-  const { jwt } = await issuePrescription({ prescription: example, issuer: clinic, subjectDid: patient.did });
+  const { jwt } = await issuePrescription({ prescription: forPatient(example, patient.did), issuer: clinic, subjectDid: patient.did });
   const [h, p, s] = jwt.split('.');
   const payload = JSON.parse(Buffer.from(p, 'base64url'));
   payload.credentialSubject.prescription.case.shade.zones.incisal = 'A1';
@@ -179,6 +264,16 @@ test('credential: tampering, wrong audience and invalid prescriptions are caught
   const bad = clone(example);
   delete bad.case.dueDate;
   await assert.rejects(issuePrescription({ prescription: bad, issuer: clinic }), /does not validate/);
+});
+
+test('credential: a digital copy must go to the named wallet; a printed copy needs none', async () => {
+  const clinic = await generateIdentity();
+  const patient = await generateIdentity();
+  await assert.rejects(issuePrescription({ prescription: forPatient(example, patient.did), issuer: clinic }), /patient copy/);
+  const { credential } = await issuePrescription({ prescription: guideExample, issuer: clinic });
+  assert.equal(credential.credentialSubject.id, undefined);
+  const med = await issuePrescription({ prescription: forPatient(medicationExample, patient.did), issuer: clinic, subjectDid: patient.did });
+  assert.equal(med.credential.credentialSubject.prescription.prescriptionType, 'medication');
 });
 
 test('attachment integrity hash format matches the schema', async () => {

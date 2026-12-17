@@ -2,9 +2,10 @@
   "$comment": "Open Dental Prescription — fictitious example instance. All names, identifiers, implant systems and data are invented; any resemblance to real persons or clinics is coincidental.",
   "meta": {
     "schema": "open-dental-prescription",
-    "version": "0.1.0-draft",
+    "version": "0.2.0-draft",
     "language": "ca"
   },
+  "prescriptionType": "customDevice",
   "dentist": {
     "name": "Dra. Anna Puig",
     "licenseNumber": "CO-08-12345",
@@ -16,7 +17,8 @@
   },
   "patient": {
     "displayName": "M. G.",
-    "localReference": "21078"
+    "localReference": "21078",
+    "verifiedBy": "did:example:patient456"
   },
   "case": {
     "caseId": "ODP-2027-000001",
@@ -24,10 +26,18 @@
     "dueDate": "2027-03-10",
     "priority": "routine",
     "workType": "bridge",
-    "teeth": [13, 14, 15],
+    "teeth": [
+      13,
+      14,
+      15
+    ],
     "shade": {
       "guide": "vitaClassical",
-      "zones": { "cervical": "A2", "middle": "A2", "incisal": "A3" }
+      "zones": {
+        "cervical": "A2",
+        "middle": "A2",
+        "incisal": "A3"
+      }
     },
     "material": {
       "substructure": "zirconia",
@@ -53,9 +63,15 @@
         "retention": "screwRetained"
       }
     ],
-    "occlusion": { "antagonist": "natural" },
-    "delivery": { "to": "prescribingClinic" },
-    "stages": { "metalTryIn": "2027-03-05" },
+    "occlusion": {
+      "antagonist": "natural"
+    },
+    "delivery": {
+      "to": "prescribingClinic"
+    },
+    "stages": {
+      "metalTryIn": "2027-03-05"
+    },
     "notes": "Pont de 13 a 15 sobre dos implants (bridge from 13 to 15 on two implants)."
   },
   "attachments": [
@@ -76,6 +92,7 @@
     "status": "received"
   },
   "consent": {
-    "patientCopyIssued": true
+    "patientCopyIssued": true,
+    "patientCopyChannel": "wallet"
   }
 }

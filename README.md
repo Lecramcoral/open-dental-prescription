@@ -7,8 +7,19 @@ Every crown, bridge, denture or aligner starts with a prescription the dentist w
 This repository defines an **open, machine-readable format** for dental prescriptions, designed to travel with the patient:
 
 - The **dentist** signs the prescription.
-- The **patient** keeps a copy they control — with a path to the EU Digital Identity Wallet (W3C Verifiable Credentials).
+- The **patient always gets a copy** — in a wallet they control (W3C Verifiable Credentials, with a path to the EU Digital Identity Wallet) or printed with a verification code. No prescription is issued without it.
 - Any **laboratory** can read it and produce from it. No vendor lock-in.
+
+## What it covers
+
+| Kind | Examples | Where it goes |
+|---|---|---|
+| **Custom-made devices** | Fixed: crowns, bridges, implant restorations, inlays/onlays, veneers, posts and cores, provisionals · Removable: complete and partial dentures · Orthodontics: aligners, appliances, retainers · Splints and appliances: occlusal splints, sports mouthguards, mandibular advancement devices, bleaching trays, custom trays · Planning and surgery: surgical guides, diagnostic wax-ups, study models · Maxillofacial prostheses | To the laboratory the patient chooses |
+| **Medication** | Antibiotics, analgesics, mouthwashes the dentist prescribes | Only to the patient, as a readable copy that points to the official prescription |
+
+A **medication copy does not replace the official prescription.** In Spain, medicines are dispensed against the official prescription regulated by Royal Decree 1718/2010 (in private practice, issued through the system of the General Council of Dentists). The format references that prescription by its code so the patient keeps a clear record of what they were prescribed; pharmacies keep dispensing against the official one.
+
+Requests for imaging and referrals to other professionals are not covered yet.
 
 ## How a case flows
 
@@ -21,13 +32,13 @@ The format does not take the dentist out of the loop. It makes the patient's cho
 
 ## Status
 
-**v0.1 draft — with a working reference implementation.** Two dental clinics and two dental laboratories in Catalonia are lined up to co-design and pilot the format, covering prosthetics, orthodontics and splints with two different intraoral-scanner vendors. We are testing it with patients who would otherwise have no access to dental treatment, and giving them that access.
+**v0.2 draft — with a working reference implementation.** v0.2 extends v0.1 (bridges, crowns, implant work) to every custom-made device a clinic prescribes, adds the medication copy, and makes the patient's copy mandatory; v0.1 documents still validate. Two dental clinics and two dental laboratories in Catalonia are lined up to co-design and pilot the format, covering prosthetics, orthodontics and splints with two different intraoral-scanner vendors. We are testing it with patients who would otherwise have no access to dental treatment, and giving them that access.
 
 ## Try the reference MVP
 
 Download the repository and open [`reference/app/index.html`](reference/app/index.html) in a browser — no install, no server, no data leaves the device. It covers the whole path, in Catalan, Spanish and English:
 
-1. **Clinic** — paste what clinics send today (a WhatsApp line, an email, a voice-note transcript); the open intake turns it into a structured draft and lists what is missing; the dentist completes it, it is checked against the schema, and it is signed as a W3C Verifiable Credential.
+1. **Clinic** — paste what clinics send today (a WhatsApp line, an email, a voice-note transcript); the open intake turns it into a structured draft — any custom-made device, or a list of medicines — and lists what is missing; the dentist completes it, it is checked against the schema, and it is signed as a W3C Verifiable Credential. The patient's copy goes to their wallet or is printed with a verification code.
 2. **Patient** — the prescription lands in the patient's wallet in plain language; the patient chooses the lab and shares it, signed with their own key and addressed to that lab only.
 3. **Laboratory** — verifies the clinic's signature, that nothing was altered, that it comes from the patient it was issued to and is addressed to this lab, and gets a work order with status tracking.
 
@@ -37,10 +48,11 @@ Details, tests and limits: [`reference/README.md`](reference/README.md).
 
 | Path | What it is |
 |---|---|
-| [`schema/schema-v0.1.draft.yaml`](schema/schema-v0.1.draft.yaml) | The draft data model, human-readable |
-| [`schema/open-dental-prescription-0.1.schema.json`](schema/open-dental-prescription-0.1.schema.json) | The same model as JSON Schema 2020-12, with conditional required fields per work type |
+| [`schema/schema-v0.2.draft.yaml`](schema/schema-v0.2.draft.yaml) | The draft data model, human-readable |
+| [`schema/open-dental-prescription-0.2.schema.json`](schema/open-dental-prescription-0.2.schema.json) | The same model as JSON Schema 2020-12, with conditional required fields per kind and work type |
+| [`schema/open-dental-prescription-0.1.schema.json`](schema/open-dental-prescription-0.1.schema.json), [`schema/schema-v0.1.draft.yaml`](schema/schema-v0.1.draft.yaml) | The previous draft, kept so v0.1 documents still validate |
 | [`docs/field-mapping-paper-form.md`](docs/field-mapping-paper-form.md) | How the schema maps to the paper work orders labs receive today |
-| [`docs/example-prescription.json`](docs/example-prescription.json) | A fictitious example instance (validated in CI) |
+| [`docs/example-prescription.json`](docs/example-prescription.json) · [`docs/example-surgical-guide.json`](docs/example-surgical-guide.json) · [`docs/example-medication.json`](docs/example-medication.json) | Fictitious examples: a bridge on implants (wallet copy), a surgical guide (printed copy), a medication copy — all validated in CI |
 | [`reference/`](reference/) | Reference implementation: open intake, validation, signed credential, patient wallet, lab verification |
 
 ## Design principles
@@ -56,7 +68,8 @@ The format is maintained as an independent open project. [Odontechs](https://odo
 
 ## Roadmap
 
-- **v0.1 (now):** draft schema and JSON Schema; reference MVP (open intake, signed patient-held credential, lab verification); published for feedback — issues and comments welcome
+- **v0.1:** draft schema and JSON Schema for crowns, bridges and implant work; reference MVP (open intake, signed patient-held credential, lab verification)
+- **v0.2 (now):** every custom-made device a clinic prescribes; medication copy linked to the official prescription; mandatory patient copy (wallet or printed); published for feedback — issues and comments welcome
 - **v0.5:** pilot feedback from the two clinics, the two labs and their patients; refined per-work-type requirements; intake measured on anonymised real orders
 - **v1.0:** W3C Verifiable Credential context; EU Digital Identity Wallet compatibility; revocation; hardened open-source patient wallet and lab viewer; anonymised test dataset and public pilot report
 

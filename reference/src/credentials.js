@@ -8,7 +8,8 @@
 //   clinic ──issues──▶ patient wallet ──presents to a lab of their choice──▶ lab verifies
 //
 // - The clinic signs the prescription with its key (issuer = did:jwk).
-// - The credential is bound to the patient's wallet key (credentialSubject.id).
+// - The patient always gets a copy: bound to their wallet key (credentialSubject.id)
+//   or printed by the clinic (consent.patientCopyChannel).
 // - The patient shares it by wrapping it in a Verifiable Presentation signed with
 //   their own key, addressed to one lab (aud) — so a copied file alone proves nothing.
 // - The lab checks both signatures, the binding, and validates the prescription.
@@ -33,6 +34,11 @@ export async function issuePrescription({ prescription, issuer, subjectDid, now 
     const err = new Error('The prescription does not validate; it cannot be issued.');
     err.validation = validation;
     throw err;
+  }
+  // The patient always gets a copy. A digital copy is bound to the patient's wallet.
+  const channel = prescription?.consent?.patientCopyChannel;
+  if (channel === 'wallet' && (!subjectDid || subjectDid !== prescription?.patient?.verifiedBy)) {
+    throw new Error("A digital patient copy must be issued to the wallet named in patient.verifiedBy.");
   }
   const credential = {
     '@context': [VC_CONTEXT],
@@ -82,7 +88,7 @@ export async function verifyCredential(vcJwt, { now = new Date() } = {}) {
     add('issuerSignature', await verifyJws(vcJwt, jwkFromDid(issuerDid)));
     add('notBeforeValidFrom', !payload.validFrom || new Date(payload.validFrom) <= new Date(now.getTime() + 5 * 60 * 1000));
     validation = validatePrescription(payload.credentialSubject?.prescription);
-    add('prescriptionValid', validation.valid, { errors: validation.errors.length });
+    add('prescriptionValid', validation.valid, { errors: validation.errors.length, version: `v${validation.version}` });
   } catch (e) {
     add('format', false, { message: e.message });
   }

@@ -1,0 +1,73 @@
+{
+  "$comment": "Open Dental Prescription — fictitious example: surgical guide for two implants, printed patient copy. All names, implant systems, files and data are invented.",
+  "meta": {
+    "schema": "open-dental-prescription",
+    "version": "0.2.0-draft",
+    "language": "es"
+  },
+  "prescriptionType": "customDevice",
+  "dentist": {
+    "name": "Dr. Jordi Example",
+    "licenseNumber": "CO-08-54321",
+    "clinic": {
+      "name": "Clínica Example Sants",
+      "address": "Carrer Fictici 3, 08014 Barcelona"
+    }
+  },
+  "patient": {
+    "displayName": "J. R.",
+    "localReference": "33012"
+  },
+  "case": {
+    "caseId": "ODP-2027-000002",
+    "receivedAt": "2027-03-02",
+    "dueDate": "2027-03-09",
+    "priority": "routine",
+    "workType": "surgicalGuide",
+    "teeth": [
+      36,
+      46
+    ],
+    "material": {
+      "substructure": "resina biocompatible impresa"
+    },
+    "implants": [
+      {
+        "tooth": 36,
+        "system": "Example Implant System",
+        "model": "EXI-41",
+        "diameter": "4.1 mm",
+        "length": "10 mm"
+      },
+      {
+        "tooth": 46,
+        "system": "Example Implant System",
+        "model": "EXI-41",
+        "diameter": "4.1 mm",
+        "length": "10 mm"
+      }
+    ],
+    "delivery": {
+      "to": "prescribingClinic"
+    },
+    "notes": "Guía dentosoportada para fresado completo, casquillos del sistema."
+  },
+  "attachments": [
+    {
+      "kind": "cbct",
+      "format": "dcm",
+      "reference": "cbct-jr-2027-03-01.zip",
+      "hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "kind": "intraoralScan",
+      "format": "stl",
+      "reference": "lower-arch-jr.stl",
+      "hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  ],
+  "consent": {
+    "patientCopyIssued": true,
+    "patientCopyChannel": "printed"
+  }
+}

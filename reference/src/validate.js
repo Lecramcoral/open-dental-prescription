@@ -5,25 +5,38 @@
 // Validation in two layers:
 //   1. structure — the JSON Schema in /schema (the normative, machine-readable format);
 //   2. clinical sense — rules a schema cannot express (dates, implant positions,
-//      bridge continuity…), reported as errors (block issuing) or warnings.
+//      bridge continuity, what a surgical guide needs…), reported as errors
+//      (block issuing) or warnings.
 // Every finding has a stable `code` so any UI can translate it.
+// Documents declare their version in meta.version; v0.1 and v0.2 are both understood.
 
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
-import schema from '../../schema/open-dental-prescription-0.1.schema.json' with { type: 'json' };
+import schema01 from '../../schema/open-dental-prescription-0.1.schema.json' with { type: 'json' };
+import schema02 from '../../schema/open-dental-prescription-0.2.schema.json' with { type: 'json' };
 import { isContiguous, isFdiTooth } from './fdi.js';
 
-export { schema };
-export const SCHEMA_ID = schema.$id;
+export const schema = schema02;
+export const SCHEMA_ID = schema02.$id;
+export const CURRENT_VERSION = '0.2.0-draft';
+
+export const FIXED_WORK_TYPES = ['crown', 'bridge', 'implantRestoration', 'inlayOnlay', 'veneer', 'postAndCore', 'provisional'];
+export const ARCH_WORK_TYPES = ['denture', 'partialDenture', 'aligner', 'orthodonticAppliance', 'retainer', 'splint', 'sportsGuard', 'sleepApneaDevice', 'bleachingTray', 'customTray', 'studyModel'];
 
 let compiled = null;
-function validator() {
+function validators() {
   if (!compiled) {
     const ajv = new Ajv2020({ allErrors: true, strict: true, strictRequired: false, allowMatchingProperties: true });
     addFormats(ajv, ['date', 'uri']);
-    compiled = ajv.compile(schema);
+    compiled = { '0.1': ajv.compile(schema01), '0.2': ajv.compile(schema02) };
   }
   return compiled;
+}
+
+/** Which schema a document asks for (defaults to the current one). */
+export function schemaVersionOf(doc) {
+  const v = String(doc?.meta?.version ?? '');
+  return v.startsWith('0.1.') ? '0.1' : '0.2';
 }
 
 function toPath(instancePath) {
@@ -49,6 +62,8 @@ function mapSchemaError(e) {
       return { code: base.endsWith('hash') ? 'hashFormat' : 'empty', path: base };
     case 'type':
       return { code: 'type', path: base, params: { type: e.params.type } };
+    case 'not':
+      return { code: 'wrongBlock', path: base };
     default:
       return { code: 'schema', path: base, params: { message: e.message } };
   }
@@ -66,10 +81,7 @@ function dedupe(list) {
 
 const IMPLANT_WORDS = /implant/i; // implant / implants / implante / implantes
 
-/** Clinical-sense checks on a (structurally plausible) prescription. */
-export function semanticChecks(doc) {
-  const errors = [];
-  const warnings = [];
+function caseChecks(doc, errors, warnings) {
   const c = doc?.case ?? {};
   const teeth = Array.isArray(c.teeth) ? c.teeth.filter(isFdiTooth) : [];
   const implants = Array.isArray(c.implants) ? c.implants : [];
@@ -96,9 +108,15 @@ export function semanticChecks(doc) {
     else if (!isContiguous(teeth)) warnings.push({ code: 'bridgeNotContiguous', path: 'case.teeth' });
   }
 
-  if (['bridge', 'crown', 'implantRestoration'].includes(c.workType)) {
+  if (FIXED_WORK_TYPES.includes(c.workType) && c.workType !== 'postAndCore') {
     const z = c.shade?.zones ?? {};
     if (!z.cervical && !z.middle && !z.incisal) warnings.push({ code: 'shadeMissing', path: 'case.shade' });
+  }
+
+  if (c.workType === 'surgicalGuide') {
+    const kinds = (doc.attachments ?? []).map((a) => a.kind);
+    if (!kinds.includes('cbct') && !kinds.includes('radiograph')) warnings.push({ code: 'surgicalGuideNeedsCbct', path: 'attachments' });
+    if (!kinds.includes('intraoralScan')) warnings.push({ code: 'surgicalGuideNeedsScan', path: 'attachments' });
   }
 
   const stages = c.stages ?? {};
@@ -108,25 +126,49 @@ export function semanticChecks(doc) {
       warnings.push({ code: 'stageOutsideWindow', path: `case.stages.${k}`, params: { date: d } });
     }
   }
+}
 
-  if (doc?.consent && doc.consent.patientCopyIssued === false) {
+function medicationChecks(doc, errors, warnings) {
+  const items = doc?.medication?.items ?? [];
+  const names = new Set();
+  items.forEach((it, i) => {
+    const key = String(it?.name ?? '').trim().toLowerCase();
+    if (key && names.has(key)) warnings.push({ code: 'medicationDuplicate', path: `medication.items.${i}.name`, params: { name: it.name } });
+    names.add(key);
+    const missing = ['dose', 'frequency', 'duration'].filter((k) => !String(it?.[k] ?? '').trim() && !(k === 'frequency' && it?.asNeeded));
+    if (missing.length) warnings.push({ code: 'medicationIncomplete', path: `medication.items.${i}`, params: { name: it?.name ?? '', missing: missing.join(', ') } });
+  });
+}
+
+/** Clinical-sense checks on a (structurally plausible) prescription. */
+export function semanticChecks(doc) {
+  const errors = [];
+  const warnings = [];
+  const type = doc?.prescriptionType ?? (doc?.case ? 'customDevice' : undefined);
+  if (type === 'customDevice') caseChecks(doc, errors, warnings);
+  if (type === 'medication') medicationChecks(doc, errors, warnings);
+  if (doc?.consent && doc.consent.patientCopyIssued === false && schemaVersionOf(doc) === '0.1') {
     warnings.push({ code: 'patientCopyNotIssued', path: 'consent.patientCopyIssued' });
   }
-
   return { errors, warnings };
 }
 
 /**
- * Validate a prescription document.
- * @returns {{valid: boolean, errors: object[], warnings: object[]}}
+ * Validate a prescription document (v0.1 or v0.2, by its meta.version).
+ * @returns {{valid: boolean, version: string, errors: object[], warnings: object[]}}
  */
 export function validatePrescription(doc) {
-  const validate = validator();
+  const version = schemaVersionOf(doc);
+  const validate = validators()[version];
   const ok = validate(doc);
-  const schemaErrors = ok
-    ? []
-    : dedupe((validate.errors ?? []).filter((e) => e.keyword !== 'if').map(mapSchemaError));
+  const raw = ok ? [] : (validate.errors ?? []);
+  const schemaErrors = dedupe(raw.filter((e) => e.keyword !== 'if' && e.keyword !== 'anyOf').map(mapSchemaError))
+    // the teeth-or-arches rule reports as two 'required' errors; replace them with one clear finding
+    .filter((e) => !(raw.some((r) => r.keyword === 'anyOf' && /case$/.test(r.instancePath)) && e.code === 'required' && /^case\.(teeth|arches)$/.test(e.path)));
+  if (raw.some((e) => e.keyword === 'anyOf' && /case$/.test(e.instancePath))) {
+    schemaErrors.push({ code: 'teethOrArches', path: 'case.teeth' });
+  }
   const sem = semanticChecks(doc);
-  const errors = [...schemaErrors, ...sem.errors];
-  return { valid: errors.length === 0, errors, warnings: sem.warnings };
+  const errors = dedupe([...schemaErrors, ...sem.errors]);
+  return { valid: errors.length === 0, version, errors, warnings: sem.warnings };
 }

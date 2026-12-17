@@ -4,16 +4,23 @@
 
 // Reference MVP: one page, three roles, no server.
 //   Clinic  → open intake + structured prescription + signature (issuer)
+//             + the patient's copy, always: in their wallet or printed
 //   Patient → wallet that holds the prescription and chooses the lab (holder)
 //   Lab     → verification + work order + status (verifier)
+// Medication prescriptions are only the patient's copy, linked to the
+// official prescription; they never go to a lab.
 
 import { t, setLang, getLang, LANGS, findingText } from './i18n.js';
 import { parseIntake } from '../src/intake.js';
-import { validatePrescription } from '../src/validate.js';
+import { validatePrescription, CURRENT_VERSION, FIXED_WORK_TYPES, ARCH_WORK_TYPES } from '../src/validate.js';
 import { UPPER, LOWER, formatTeeth, toothName, sortTeethNumeric, isFdiTooth } from '../src/fdi.js';
 import { generateIdentity, sha256Hex, decodeJws, verifyJws, jwkFromDid } from '../src/crypto.js';
 import { issuePrescription, presentToLab, verifyShared } from '../src/credentials.js';
 import example from '../../docs/example-prescription.json' with { type: 'json' };
+import guideExample from '../../docs/example-surgical-guide.json' with { type: 'json' };
+import medicationExample from '../../docs/example-medication.json' with { type: 'json' };
+
+const EXAMPLES = { bridge: example, guide: guideExample, medication: medicationExample };
 
 // ───────────────────────────── storage (this device only) ─────────────────────────────
 const memory = {};
@@ -126,19 +133,56 @@ function select(options, value, onchange, extra = {}) {
 }
 
 // ───────────────────────────── state ─────────────────────────────
-function emptyDraft() {
+const emptyMedication = () => ({ system: 'privateElectronic', reference: '', issuedAt: todayIso(), indication: '', items: [], notes: '' });
+const emptyMedItem = () => ({ name: '', strength: '', form: '', dose: '', frequency: '', duration: '', asNeeded: false, instructions: '' });
+
+function emptyDraft(prescriptionType = 'customDevice') {
   return {
+    prescriptionType,
     patient: { displayName: '', localReference: '', verifiedBy: '' },
     case: {
-      caseId: newCaseId(), receivedAt: todayIso(), dueDate: '', priority: 'routine', workType: '', teeth: [],
+      caseId: newCaseId(), receivedAt: todayIso(), dueDate: '', priority: 'routine', workType: '', teeth: [], arches: [],
       shade: { guide: 'vitaClassical', zones: { cervical: '', middle: '', incisal: '' } },
       material: { substructure: '', veneering: '' }, implants: [], antagonist: '', notes: '',
       delivery: { to: 'prescribingClinic', address: '' },
     },
+    medication: emptyMedication(),
     attachments: [],
-    consent: true,
+    copyChannel: 'wallet',
   };
 }
+
+/** Drafts saved by an earlier version of this page. */
+function migrateDraft(d) {
+  if (!d.prescriptionType) d.prescriptionType = 'customDevice';
+  if (!d.case.delivery) d.case.delivery = { to: 'prescribingClinic', address: '' };
+  if (!d.case.arches) d.case.arches = [];
+  if (!d.medication) d.medication = emptyMedication();
+  if (!d.copyChannel) d.copyChannel = 'wallet';
+  delete d.consent;
+  return d;
+}
+
+/** Which parts of the form apply to a work type ('' = not chosen yet: show everything). */
+function sectionsFor(workType) {
+  const w = workType || '';
+  const fixed = FIXED_WORK_TYPES.includes(w);
+  const removable = ['denture', 'partialDenture'].includes(w);
+  return {
+    arches: ARCH_WORK_TYPES.includes(w),
+    shade: !w || fixed || removable || ['diagnosticWaxUp', 'maxillofacialProsthesis', 'other'].includes(w),
+    implants: !w || fixed || removable || ['surgicalGuide', 'other'].includes(w),
+  };
+}
+
+const WORK_TYPE_GROUPS = [
+  ['fixed', ['crown', 'bridge', 'implantRestoration', 'inlayOnlay', 'veneer', 'postAndCore', 'provisional']],
+  ['removable', ['denture', 'partialDenture']],
+  ['ortho', ['aligner', 'orthodonticAppliance', 'retainer']],
+  ['appliances', ['splint', 'sportsGuard', 'sleepApneaDevice', 'bleachingTray', 'customTray']],
+  ['planning', ['surgicalGuide', 'diagnosticWaxUp', 'studyModel']],
+  ['other', ['maxillofacialProsthesis', 'other']],
+];
 
 const state = {
   tab: store.get('odp.tab', 'clinic'),
@@ -146,7 +190,7 @@ const state = {
   wallet: store.get('odp.wallet', null),
   lab: store.get('odp.lab', { name: '', cases: {} }),
   lastShare: store.get('odp.lastShare', null),
-  draft: store.get('odp.draft', null) ?? emptyDraft(),
+  draft: migrateDraft(store.get('odp.draft', null) ?? emptyDraft()),
   intake: null,
   intakeText: '',
   issued: null,
@@ -157,7 +201,6 @@ const state = {
   exampleIndex: 0,
 };
 
-if (!state.draft.case.delivery) state.draft.case.delivery = { to: 'prescribingClinic', address: '' }; // drafts saved before v0.1 added delivery
 const saveDraft = () => store.set('odp.draft', state.draft);
 const saveClinic = () => store.set('odp.clinic', state.clinic);
 const saveWallet = () => store.set('odp.wallet', state.wallet);
@@ -175,44 +218,74 @@ async function ensureWallet() {
 // ───────────────────────────── draft ⇄ prescription ─────────────────────────────
 const nonEmpty = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== '' && v != null && !(Array.isArray(v) && !v.length)));
 
+function buildCase(c) {
+  const show = sectionsFor(c.workType);
+  const zones = show.shade ? nonEmpty(c.shade.zones) : {};
+  const material = nonEmpty(c.material);
+  const implants = show.implants ? c.implants.map((i) => nonEmpty({ ...i, tooth: Number(i.tooth) || '' })).filter((i) => Object.keys(i).length) : [];
+  return nonEmpty({
+    caseId: c.caseId.trim(),
+    receivedAt: c.receivedAt,
+    dueDate: c.dueDate,
+    priority: c.priority,
+    workType: c.workType,
+    teeth: sortTeethNumeric(c.teeth),
+    arches: show.arches ? ['upper', 'lower'].filter((a) => c.arches.includes(a)) : [],
+    shade: Object.keys(zones).length ? { guide: c.shade.guide, zones } : '',
+    material: Object.keys(material).length ? material : '',
+    implants,
+    occlusion: c.antagonist ? { antagonist: c.antagonist } : '',
+    delivery: c.delivery?.to ? nonEmpty({ to: c.delivery.to, address: c.delivery.to === 'otherClinic' ? c.delivery.address.trim() : '' }) : '',
+    notes: c.notes.trim(),
+  });
+}
+
+function buildMedication(m) {
+  const items = m.items
+    .map((it) => nonEmpty({ ...Object.fromEntries(Object.entries(it).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])), asNeeded: it.asNeeded ? true : '' }))
+    .filter((it) => Object.keys(it).length);
+  return nonEmpty({
+    officialPrescription: nonEmpty({ system: m.system, reference: m.reference.trim(), issuedAt: m.issuedAt }),
+    indication: m.indication.trim(),
+    items,
+    notes: m.notes.trim(),
+  });
+}
+
 function buildPrescription() {
   const d = state.draft;
-  const c = d.case;
-  const zones = nonEmpty(c.shade.zones);
-  const material = nonEmpty(c.material);
-  const implants = c.implants.map((i) => nonEmpty({ ...i, tooth: Number(i.tooth) || '' })).filter((i) => Object.keys(i).length);
   const patient = nonEmpty(d.patient);
+  const medication = d.prescriptionType === 'medication';
   return {
-    meta: { schema: 'open-dental-prescription', version: '0.1.0-draft', language: getLang() },
+    meta: { schema: 'open-dental-prescription', version: CURRENT_VERSION, language: getLang() },
+    prescriptionType: d.prescriptionType,
     dentist: nonEmpty({
       name: state.clinic.dentist.trim(),
       licenseNumber: state.clinic.license.trim(),
       clinic: nonEmpty({ name: state.clinic.name.trim(), address: state.clinic.address.trim() }),
     }),
     ...(Object.keys(patient).length ? { patient } : {}),
-    case: nonEmpty({
-      caseId: c.caseId.trim(),
-      receivedAt: c.receivedAt,
-      dueDate: c.dueDate,
-      priority: c.priority,
-      workType: c.workType,
-      teeth: sortTeethNumeric(c.teeth),
-      shade: Object.keys(zones).length ? { guide: c.shade.guide, zones } : '',
-      material: Object.keys(material).length ? material : '',
-      implants,
-      occlusion: c.antagonist ? { antagonist: c.antagonist } : '',
-      delivery: c.delivery?.to ? nonEmpty({ to: c.delivery.to, address: c.delivery.to === 'otherClinic' ? c.delivery.address.trim() : '' }) : '',
-      notes: c.notes.trim(),
-    }),
-    ...(d.attachments.length ? { attachments: d.attachments } : {}),
-    consent: { patientCopyIssued: Boolean(d.consent) },
+    ...(medication ? { medication: buildMedication(d.medication) } : { case: buildCase(d.case) }),
+    ...(!medication && d.attachments.length ? { attachments: d.attachments } : {}),
+    consent: { patientCopyIssued: true, patientCopyChannel: d.copyChannel },
   };
 }
 
 function draftFromPrescription(p) {
-  const d = emptyDraft();
+  const d = emptyDraft(p.prescriptionType ?? 'customDevice');
   const c = p.case ?? {};
+  const m = p.medication;
   Object.assign(d.patient, p.patient ?? {});
+  if (m) {
+    d.medication = {
+      system: m.officialPrescription?.system ?? 'privateElectronic',
+      reference: m.officialPrescription?.reference ?? '',
+      issuedAt: m.officialPrescription?.issuedAt ?? '',
+      indication: m.indication ?? '',
+      items: (m.items ?? []).map((it) => ({ ...emptyMedItem(), ...it })),
+      notes: m.notes ?? '',
+    };
+  }
   Object.assign(d.case, {
     caseId: c.caseId ?? d.case.caseId,
     receivedAt: c.receivedAt ?? d.case.receivedAt,
@@ -220,6 +293,7 @@ function draftFromPrescription(p) {
     priority: c.priority ?? 'routine',
     workType: c.workType ?? '',
     teeth: c.teeth ?? [],
+    arches: c.arches ?? [],
     shade: { guide: c.shade?.guide ?? 'vitaClassical', zones: { cervical: '', middle: '', incisal: '', ...(c.shade?.zones ?? {}) } },
     material: { substructure: '', veneering: '', ...(c.material ?? {}) },
     implants: (c.implants ?? []).map((i) => ({ tooth: i.tooth, system: i.system ?? '', model: i.model ?? '', platform: i.platform ?? '', diameter: i.diameter ?? '', length: i.length ?? '', retention: i.retention ?? '' })),
@@ -228,15 +302,25 @@ function draftFromPrescription(p) {
     notes: c.notes ?? '',
   });
   d.attachments = p.attachments ?? [];
-  d.consent = p.consent?.patientCopyIssued ?? true;
+  d.copyChannel = p.consent?.patientCopyChannel ?? (p.patient?.verifiedBy ? 'wallet' : 'printed');
   return d;
 }
 
 function applyIntake(result) {
   const d = state.draft;
+  if (result.kind === 'medication') {
+    d.prescriptionType = 'medication';
+    d.medication.items = result.prescription.medication.items.map((it) => ({ ...emptyMedItem(), ...it }));
+    d.medication.notes = result.prescription.medication.notes ?? '';
+    if (result.prescription.dentist?.licenseNumber && !state.clinic.license) { state.clinic.license = result.prescription.dentist.licenseNumber; saveClinic(); }
+    saveDraft();
+    return;
+  }
+  d.prescriptionType = 'customDevice';
   const c = result.prescription.case;
   if (c.workType) d.case.workType = c.workType;
   if (c.teeth) d.case.teeth = c.teeth;
+  if (c.arches) d.case.arches = c.arches;
   if (c.dueDate) d.case.dueDate = c.dueDate;
   if (c.priority) d.case.priority = c.priority;
   if (c.shade) d.case.shade = { guide: 'vitaClassical', zones: { cervical: '', middle: '', incisal: '', ...Object.fromEntries(Object.entries(c.shade.zones).filter(([, v]) => v)) } };
@@ -306,13 +390,84 @@ function deliveryText(p) {
   return [clinic.name, clinic.address].filter(Boolean).join(' · ') || t('dt_prescribingClinic');
 }
 
+const archText = (arches = []) => arches.map((a) => t(`arch_${a}`)).join(' + ');
+
 function workSummary(p) {
+  if (p?.prescriptionType === 'medication') {
+    const items = p.medication?.items ?? [];
+    return { what: `${t('medTitle')}: ${items.map((i) => i.name).join(', ')}`, names: p.medication?.indication ?? null };
+  }
   const c = p?.case ?? {};
   const lang = getLang();
   const teeth = c.teeth ?? [];
-  const what = [c.workType ? t(`wt_${c.workType}`) : null, teeth.length ? `${t('onTeeth')} ${formatTeeth(teeth)}` : null, c.implants?.length ? t('onImplants', { n: c.implants.length }) : null].filter(Boolean).join(' ');
-  const names = teeth.length <= 4 ? teeth.map((n) => toothName(n, lang)).join(', ') : null;
+  const what = [
+    c.workType ? t(`wt_${c.workType}`) : null,
+    c.arches?.length ? `· ${archText(c.arches)}` : null,
+    teeth.length ? `${t('onTeeth')} ${formatTeeth(teeth)}` : null,
+    c.implants?.length ? t('onImplants', { n: c.implants.length }) : null,
+  ].filter(Boolean).join(' ');
+  const names = teeth.length && teeth.length <= 4 ? teeth.map((n) => toothName(n, lang)).join(', ') : null;
   return { what, names };
+}
+
+const officialRef = (p) => {
+  const o = p?.medication?.officialPrescription ?? {};
+  return [o.system ? t(`ops_${o.system}`) : null, o.reference].filter(Boolean).join(' · ') || '—';
+};
+
+function medicationTable(items = []) {
+  const cols = ['strength', 'form', 'dose', 'frequency', 'duration'];
+  return h('div', { class: 'table-wrap' }, h('table', { class: 'implants ro meds' },
+    h('thead', null, h('tr', null, [t('medName'), ...cols.map((k) => t(k)), t('instructions')].map((x) => h('th', null, x)))),
+    h('tbody', null, items.map((it) => h('tr', null,
+      h('td', null, h('strong', null, it.name)),
+      cols.map((k) => h('td', null, it[k] ?? '')),
+      h('td', null, [it.asNeeded ? t('asNeeded') : null, it.instructions].filter(Boolean).join(' · ')))))));
+}
+
+/** Verification code printed on the paper copy: the first 80 bits of SHA-256(signed credential). */
+async function verificationCode(jwt) {
+  const hex = await sha256Hex(new TextEncoder().encode(jwt));
+  return hex.slice(0, 20).toUpperCase().match(/.{4}/g).join('-');
+}
+
+async function printPatientCopy(issued) {
+  const { jwt, credential } = issued;
+  const p = credential.credentialSubject.prescription;
+  const c = p.case ?? {};
+  const medication = p.prescriptionType === 'medication';
+  const code = await verificationCode(jwt);
+  const { what, names } = workSummary(p);
+  const row = (k, v) => (v ? [h('dt', null, k), h('dd', null, v)] : null);
+  const sheet = h('article', { id: 'print-copy', class: 'print-copy' },
+    h('header', null, h('h1', null, t('printTitle')), h('p', null, [p.dentist?.clinic?.name, p.dentist?.clinic?.address].filter(Boolean).join(' · '))),
+    h('dl', { class: 'kv' },
+      row(t('prescribedBy'), [p.dentist?.name, p.dentist?.licenseNumber ? `${t('licenseNumber')} ${p.dentist.licenseNumber}` : null].filter(Boolean).join(' · ')),
+      row(t('patientRef'), [p.patient?.displayName, p.patient?.localReference ? `#${p.patient.localReference}` : null].filter(Boolean).join(' · ')),
+      row(t('printIssued'), fmtDate(credential.validFrom?.slice(0, 10))),
+      medication ? row(t('officialPrescription'), officialRef(p)) : row(t('caseId'), c.caseId)),
+    h('h2', null, what),
+    names && h('p', { class: 'muted' }, names),
+    medication
+      ? medicationTable(p.medication.items)
+      : h('dl', { class: 'kv' },
+        row(t('material'), [c.material?.substructure, c.material?.veneering].filter(Boolean).join(' · ')),
+        row(t('shade'), c.shade?.zones ? Object.values(c.shade.zones).filter(Boolean).join(' / ') : ''),
+        row(t('implants'), (c.implants ?? []).map((i) => `${i.tooth}: ${[i.system, i.model].filter(Boolean).join(' ')}`).join(' · ')),
+        row(t('readyBy'), fmtDate(c.dueDate)),
+        row(t('patientDelivery'), deliveryText(p))),
+    (medication ? p.medication?.notes : c.notes) && h('blockquote', null, medication ? p.medication.notes : c.notes),
+    h('p', { class: 'note' }, medication ? t('printMedNote', { ref: officialRef(p) }) : t('printDeviceNote')),
+    h('footer', null,
+      h('p', null, `${t('printVerify')}: `, h('strong', { class: 'mono' }, code)),
+      h('p', { class: 'tiny' }, `${t('printSignedBy')} ${credential.issuer.name ?? ''} · `, h('code', null, credential.issuer.id.slice(0, 40)), '…'),
+      h('p', { class: 'tiny' }, 'ID ', h('code', null, credential.id))));
+  document.getElementById('print-copy')?.remove();
+  document.body.append(sheet);
+  document.body.classList.add('printing');
+  const done = () => { document.body.classList.remove('printing'); window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  window.print();
 }
 
 // ───────────────────────────── header & tabs ─────────────────────────────
@@ -351,6 +506,9 @@ function tabs() {
 const EXAMPLE_MESSAGES = [
   'Pont de 13 a 15 sobre implants, color A2. Per al 10/03',
   'Hola! Puente del 13 al 15 sobre implantes Straumann BLT 4.1x10, atornillado, zirconio monolítico, color A3. Para el 10 de marzo. Nº Col. 12345',
+  'Fèrula de descàrrega superior, resina dura, per a la setmana vinent',
+  'Guía quirúrgica para implantes en 36 y 46, Straumann BLT 4.1x10. Adjunto CBCT y escaneo. Para el 20/03',
+  'Amoxicil·lina 750 mg 1 comprimit cada 8 h durant 7 dies + Ibuprofè 600 si dolor cada 8h 3 dies',
   'Crown on 21 on implant Nobel Active, shade A1 incisal A2 cervical, lithium disilicate, due in 7 days, urgent',
 ];
 
@@ -369,7 +527,7 @@ function clinicIdentityCard() {
 const FOUND_LABEL = {
   'case.dueDate': 'dueDate', 'case.workType': 'workType', 'case.teeth': 'teeth', 'case.shade': 'shade',
   'case.material.substructure': 'substructure', 'case.material.veneering': 'veneering', 'case.implants': 'implants',
-  'case.priority': 'priority', 'dentist.licenseNumber': 'licenseNumber',
+  'case.priority': 'priority', 'dentist.licenseNumber': 'licenseNumber', 'case.arches': 'arches', 'medication.items': 'medName',
 };
 const foundLabel = (field) => t(FOUND_LABEL[field] ?? field);
 function foundValue(f) {
@@ -378,6 +536,7 @@ function foundValue(f) {
   if (f.field === 'case.dueDate') return fmtDate(f.value);
   if (f.field === 'case.teeth') return formatTeeth(f.value.split(',').map(Number));
   if (f.field === 'case.shade') return f.value.split(' / ').map((x) => x || '—').join(' / ');
+  if (f.field === 'case.arches') return archText(f.value.split(', '));
   return f.value;
 }
 
@@ -404,11 +563,13 @@ function intakeCard() {
     r && h('div', { class: 'intake-result' },
       h('div', null, h('h3', null, t('intakeFound')),
         h('ul', { class: 'pills' }, r.found.map((f) => h('li', { class: 'pill ok' }, foundLabel(f.field), ': ', h('strong', null, foundValue(f)))))),
-      h('div', null, h('h3', null, t('intakeMissing')),
+      h('div', null, h('h3', null, t(r.kind === 'medication' ? 'intakeMissingSign' : 'intakeMissing')),
         r.missing.length
           ? h('ul', { class: 'pills' }, r.missing.map((m) => h('li', { class: 'pill miss' }, t(`missing_${m}`))))
           : h('p', { class: 'muted' }, t('intakeNothingMissing'))),
       r.guesses.map((g) => h('p', { class: 'note' }, t('intakeGuessBridgeEnds', { value: g.value }))),
+      r.alsoMedication && h('p', { class: 'note warn' }, t('intakeAlsoMedication')),
+      r.kind === 'medication' && h('p', { class: 'note' }, t('officialHelp')),
       h('p', { class: 'note ok' }, t('intakeApplied')))));
 }
 
@@ -484,13 +645,48 @@ async function sign() {
   }
 }
 
-function prescriptionCard() {
+function workTypeSelect(value, onchange) {
+  return h('select', { onchange: (e) => onchange(e.target.value), value, 'aria-label': t('workType') },
+    h('option', { value: '' }, t('choose')),
+    WORK_TYPE_GROUPS.map(([group, types]) => h('optgroup', { label: t(`wtg_${group}`) },
+      types.map((w) => h('option', { value: w }, t(`wt_${w}`))))));
+}
+
+function medicationFields() {
+  const m = state.draft.medication;
+  const inputFor = (obj, key, attrs = {}) => h('input', { value: obj[key] ?? '', ...attrs, oninput: (e) => { obj[key] = e.target.value; saveDraft(); refreshChecks(); } });
+  const cols = ['name', 'strength', 'form', 'dose', 'frequency', 'duration'];
+  return [
+    h('fieldset', null, h('legend', null, t('officialPrescription')),
+      h('p', { class: 'note' }, t('officialHelp')),
+      h('div', { class: 'row3' },
+        field(t('officialSystem'), select(['privateElectronic', 'privatePaper', 'publicHealthService', 'other'].map((k) => [k, t(`ops_${k}`)]), m.system, (v) => { m.system = v; saveDraft(); refreshChecks(); })),
+        field(t('officialReference'), inputFor(m, 'reference', { class: 'mono', placeholder: 'CVE …' })),
+        field(t('officialIssuedAt'), inputFor(m, 'issuedAt', { type: 'date' })))),
+    h('fieldset', null, h('legend', null, t('medItems')),
+      field(t('indication'), inputFor(m, 'indication')),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'implants meds' },
+        h('thead', null, h('tr', null, [...cols.map((k) => t(k === 'name' ? 'medName' : k)), t('asNeeded'), t('instructions'), ''].map((x) => h('th', null, x)))),
+        h('tbody', null, m.items.map((it, i) => h('tr', null,
+          cols.map((k) => h('td', null, inputFor(it, k, { 'aria-label': t(k === 'name' ? 'medName' : k), class: k === 'name' ? 'wide' : null }))),
+          h('td', { class: 'center' }, h('input', { type: 'checkbox', checked: it.asNeeded, 'aria-label': t('asNeeded'), onchange: (e) => { it.asNeeded = e.target.checked; saveDraft(); refreshChecks(); } })),
+          h('td', null, inputFor(it, 'instructions', { 'aria-label': t('instructions') })),
+          h('td', null, button('×', () => { m.items.splice(i, 1); saveDraft(); render(); }, 'ghost', { 'aria-label': t('remove') }))))))),
+      button(t('addMedication'), () => { m.items.push(emptyMedItem()); saveDraft(); render(); }, 'ghost')),
+    h('fieldset', null, h('legend', null, t('notes')),
+      h('textarea', { rows: 2, value: m.notes, 'aria-label': t('notes'), oninput: (e) => { m.notes = e.target.value; saveDraft(); refreshChecks(); } })),
+  ];
+}
+
+function deviceFields() {
   const d = state.draft;
   const c = d.case;
+  const show = sectionsFor(c.workType);
   const inputFor = (obj, key, attrs = {}) => h('input', { value: obj[key] ?? '', ...attrs, oninput: (e) => { obj[key] = e.target.value; saveDraft(); refreshChecks(); } });
   const zoneSelect = (z) => (c.shade.guide === 'vitaClassical'
     ? select([['', '—'], ...VITA.map((v) => [v, v])], c.shade.zones[z] ?? '', (v) => { c.shade.zones[z] = v; saveDraft(); refreshChecks(); refreshShade(); }, { 'aria-label': t(`zone_${z}`) })
     : inputFor(c.shade.zones, z, { 'aria-label': t(`zone_${z}`) }));
+  const toggleArch = (a, on) => { c.arches = on ? [...new Set([...c.arches, a])] : c.arches.filter((x) => x !== a); saveDraft(); refreshChecks(); };
 
   const attachInput = h('input', {
     type: 'file', class: 'visually-hidden', id: 'attach-file',
@@ -499,7 +695,7 @@ function prescriptionCard() {
       if (!file) return;
       const ext = (file.name.split('.').pop() ?? '').toLowerCase();
       const format = { jpeg: 'jpg', jpg: 'jpg', png: 'png', stl: 'stl', ply: 'ply', obj: 'obj', dcm: 'dcm', pdf: 'pdf' }[ext] ?? 'other';
-      const kind = ['stl', 'ply', 'obj'].includes(format) ? 'intraoralScan' : ['jpg', 'png'].includes(format) ? 'photo' : format === 'dcm' ? 'radiograph' : 'other';
+      const kind = ['stl', 'ply', 'obj'].includes(format) ? 'intraoralScan' : ['jpg', 'png'].includes(format) ? 'photo' : format === 'dcm' ? (c.workType === 'surgicalGuide' ? 'cbct' : 'radiograph') : 'other';
       const hash = `sha256:${await sha256Hex(new Uint8Array(await file.arrayBuffer()))}`;
       d.attachments.push({ kind, format, reference: file.name, hash });
       saveDraft();
@@ -507,25 +703,21 @@ function prescriptionCard() {
     },
   });
 
-  return card(t('prescriptionTitle'), h('div', { class: 'form' },
-    h('fieldset', null, h('legend', null, t('sectionPatient')),
-      h('div', { class: 'row3' },
-        field(t('patientDisplayName'), inputFor(d.patient, 'displayName', { placeholder: 'M. G.' })),
-        field(t('patientLocalRef'), inputFor(d.patient, 'localReference')),
-        field(t('patientWallet'), h('div', { class: 'with-btn' },
-          inputFor(d.patient, 'verifiedBy', { placeholder: 'did:jwk:…', class: 'mono' }),
-          button(t('useLocalWallet'), async () => { const w = await ensureWallet(); d.patient.verifiedBy = w.did; saveDraft(); render(); }, 'ghost')), t('walletHelp')))),
-
+  return [
     h('fieldset', null, h('legend', null, t('sectionCase')),
       h('div', { class: 'row4' },
         field(t('caseId'), inputFor(c, 'caseId', { class: 'mono' })),
         field(t('receivedAt'), inputFor(c, 'receivedAt', { type: 'date' })),
         field(t('dueDate'), inputFor(c, 'dueDate', { type: 'date' })),
         field(t('priority'), select([['routine', t('priority_routine')], ['urgent', t('priority_urgent')]], c.priority, (v) => { c.priority = v; saveDraft(); refreshChecks(); }))),
-      field(t('workType'), select([['', t('choose')], ...['bridge', 'crown', 'implantRestoration', 'denture', 'aligner', 'splint', 'customTray', 'other'].map((w) => [w, t(`wt_${w}`)])], c.workType, (v) => { c.workType = v; saveDraft(); refreshChecks(); })),
+      field(t('workType'), workTypeSelect(c.workType, (v) => { c.workType = v; saveDraft(); render(); })),
+      show.arches && h('div', { class: 'field' }, h('span', { class: 'label' }, t('arches')),
+        h('div', { class: 'radio-row' }, ['upper', 'lower'].map((a) => h('label', { class: 'check' },
+          h('input', { type: 'checkbox', checked: c.arches.includes(a), onchange: (e) => toggleArch(a, e.target.checked) }), t(`arch_${a}`)))),
+        h('span', { class: 'help' }, t('archesHelp'))),
       h('div', { class: 'field' }, h('span', { class: 'label' }, t('teeth')), h('div', { id: 'odonto' }))),
 
-    h('fieldset', null, h('legend', null, t('shade')),
+    show.shade && h('fieldset', null, h('legend', null, t('shade')),
       h('div', { class: 'shade-row' },
         h('div', { class: 'shade-fields' },
           field(t('shadeGuide'), select([...Object.entries(GUIDE_NAMES).filter(([k]) => k !== 'other'), ['other', t('wt_other')]], c.shade.guide, (v) => { c.shade.guide = v; saveDraft(); render(); })),
@@ -536,14 +728,14 @@ function prescriptionCard() {
       h('div', { class: 'row2' },
         field(t('substructure'), inputFor(c.material, 'substructure', { list: 'materials', placeholder: 'zirconia' })),
         field(t('veneering'), inputFor(c.material, 'veneering', { list: 'veneers', placeholder: 'feldspathic porcelain' }))),
-      h('datalist', { id: 'materials' }, ['zirconia', 'lithium disilicate', 'PFM (porcelain fused to metal)', 'metal (CoCr)', 'titanium', 'PMMA', 'PEEK'].map((m) => h('option', { value: m }))),
+      h('datalist', { id: 'materials' }, ['zirconia', 'lithium disilicate', 'PFM (porcelain fused to metal)', 'metal (CoCr)', 'titanium', 'PMMA', 'PEEK', 'acrylic resin', 'hard acrylic', 'EVA (sports guard)', 'PETG (thermoformed)'].map((m) => h('option', { value: m }))),
       h('datalist', { id: 'veneers' }, ['feldspathic porcelain', 'none (monolithic)', 'composite'].map((m) => h('option', { value: m })))),
 
-    h('fieldset', null, h('legend', null, t('implants')), h('p', { class: 'muted small' }, t('implantsHelp')), implantsTable()),
+    show.implants && h('fieldset', null, h('legend', null, t('implants')), h('p', { class: 'muted small' }, t('implantsHelp')), implantsTable()),
 
     h('fieldset', null, h('legend', null, t('notes')),
       h('div', { class: 'row-notes' },
-        h('textarea', { rows: 3, value: c.notes, oninput: (e) => { c.notes = e.target.value; saveDraft(); refreshChecks(); } }),
+        h('textarea', { rows: 3, value: c.notes, 'aria-label': t('notes'), oninput: (e) => { c.notes = e.target.value; saveDraft(); refreshChecks(); } }),
         field(t('occlusion'), select([['', '—'], ['natural', t('ant_natural')], ['restoration', t('ant_restoration')], ['unknown', t('ant_unknown')]], c.antagonist, (v) => { c.antagonist = v; saveDraft(); refreshChecks(); })))),
 
     h('fieldset', null, h('legend', null, t('delivery')),
@@ -555,22 +747,52 @@ function prescriptionCard() {
     h('fieldset', null, h('legend', null, t('attachments')),
       h('p', { class: 'muted small' }, t('attachmentsHelp')),
       d.attachments.length ? h('ul', { class: 'attach-list' }, d.attachments.map((a, i) => h('li', null,
-        h('span', { class: 'pill' }, t(`kind_${a.kind}`)), ' ', h('strong', null, a.reference), ' ', h('code', { class: 'tiny' }, `${a.hash.slice(0, 19)}…`),
+        select(['intraoralScan', 'cbct', 'radiograph', 'photo', 'designFile', 'other'].map((k) => [k, t(`kind_${k}`)]), a.kind, (v) => { a.kind = v; saveDraft(); refreshChecks(); }, { class: 'compact', 'aria-label': t('attachments') }),
+        ' ', h('strong', null, a.reference), ' ', h('code', { class: 'tiny' }, `${a.hash.slice(0, 19)}…`),
         button('×', () => { d.attachments.splice(i, 1); saveDraft(); render(); }, 'ghost', { 'aria-label': t('remove') })))) : null,
       attachInput, h('label', { for: 'attach-file', class: 'btn ghost' }, t('addFile'))),
+  ];
+}
 
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.consent, onchange: (e) => { d.consent = e.target.checked; saveDraft(); refreshChecks(); } }), t('consent')),
+function prescriptionCard() {
+  const d = state.draft;
+  const inputFor = (obj, key, attrs = {}) => h('input', { value: obj[key] ?? '', ...attrs, oninput: (e) => { obj[key] = e.target.value; saveDraft(); refreshChecks(); } });
+  const loadExample = (key) => {
+    if (!key) return;
+    const ex = EXAMPLES[key];
+    state.draft = draftFromPrescription(ex);
+    if (!state.clinic.name) Object.assign(state.clinic, { name: ex.dentist.clinic.name, dentist: ex.dentist.name, license: ex.dentist.licenseNumber, address: ex.dentist.clinic.address ?? '' });
+    saveClinic(); saveDraft(); state.intake = null; render();
+  };
+  const radio = (name, value, current, label, onpick) => h('label', { class: `choice${value === current ? ' on' : ''}` },
+    h('input', { type: 'radio', name, value, checked: value === current, onchange: () => onpick(value) }), label);
+
+  return card(t('prescriptionTitle'), h('div', { class: 'form' },
+    h('fieldset', null, h('legend', null, t('prescriptionType')),
+      h('div', { class: 'radio-row' },
+        ['customDevice', 'medication'].map((k) => radio('ptype', k, d.prescriptionType, t(`pt_${k}`), (v) => { d.prescriptionType = v; saveDraft(); render(); })))),
+
+    h('fieldset', null, h('legend', null, t('sectionPatient')),
+      h('div', { class: 'row3' },
+        field(t('patientDisplayName'), inputFor(d.patient, 'displayName', { placeholder: 'M. G.' })),
+        field(t('patientLocalRef'), inputFor(d.patient, 'localReference')),
+        field(t('patientWallet'), h('div', { class: 'with-btn' },
+          inputFor(d.patient, 'verifiedBy', { placeholder: 'did:jwk:…', class: 'mono' }),
+          button(t('useLocalWallet'), async () => { const w = await ensureWallet(); d.patient.verifiedBy = w.did; saveDraft(); render(); }, 'ghost')), t('walletHelp')))),
+
+    d.prescriptionType === 'medication' ? medicationFields() : deviceFields(),
+
+    h('fieldset', { class: 'copy' }, h('legend', null, t('patientCopy')),
+      h('p', { class: 'muted small' }, t('channelHelp')),
+      h('div', { class: 'radio-row' },
+        ['wallet', 'printed'].map((k) => radio('channel', k, d.copyChannel, t(`ch_${k}`), (v) => { d.copyChannel = v; saveDraft(); render(); })))),
 
     h('div', { id: 'checks', class: 'checks' })),
   {
     id: 'prescription',
     actions: [
-      button(t('loadExample'), () => {
-        state.draft = draftFromPrescription(example);
-        if (!state.clinic.name) Object.assign(state.clinic, { name: example.dentist.clinic.name, dentist: example.dentist.name, license: example.dentist.licenseNumber, address: example.dentist.clinic.address ?? '' });
-        saveClinic(); saveDraft(); state.intake = null; render();
-      }, 'ghost'),
-      button(t('clearForm'), () => { state.draft = emptyDraft(); state.intake = null; state.intakeText = ''; saveDraft(); render(); }, 'ghost'),
+      select([['', t('loadAnExample')], ...Object.keys(EXAMPLES).map((k) => [k, t(`ex_${k}`)])], '', loadExample, { class: 'compact', 'aria-label': t('loadAnExample') }),
+      button(t('clearForm'), () => { state.draft = emptyDraft(d.prescriptionType); state.intake = null; state.intakeText = ''; saveDraft(); render(); }, 'ghost'),
     ],
   });
 }
@@ -579,22 +801,26 @@ function issuedCard() {
   if (!state.issued) return null;
   const { jwt, credential } = state.issued;
   const subject = credential.credentialSubject.id;
-  const name = `prescription-${credential.credentialSubject.prescription.case.caseId}.vc.jwt`;
+  const p = credential.credentialSubject.prescription;
+  const printed = p.consent?.patientCopyChannel === 'printed';
+  const name = `prescription-${p.case?.caseId ?? credential.id.split(':').pop()}.vc.jwt`;
   return card(t('issuedTitle'), h('div', null,
     h('p', { class: 'note ok big' }, '✓ ', t('issuedOk')),
-    !subject && h('p', { class: 'note warn' }, t('noWalletBinding')),
+    printed ? h('p', { class: 'note' }, t('printHandOver')) : !subject && h('p', { class: 'note warn' }, t('noWalletBinding')),
+    p.prescriptionType === 'medication' && h('p', { class: 'note' }, t('medForPharmacy', { ref: officialRef(p) })),
     h('dl', { class: 'kv' },
       h('dt', null, 'ID'), h('dd', null, h('code', null, credential.id)),
       h('dt', null, t('prescribedBy')), h('dd', null, `${credential.issuer.name ?? ''} · `, h('code', null, shortDid(credential.issuer.id))),
       h('dt', null, t('walletId')), h('dd', null, subject ? h('code', null, shortDid(subject)) : '—')),
     h('div', { class: 'btns' },
-      button(t('deliverLocal'), async () => {
+      !printed && button(t('deliverLocal'), async () => {
         const w = await ensureWallet();
         if (!w.items.some((i) => i.id === credential.id)) w.items.unshift({ id: credential.id, jwt, receivedAt: new Date().toISOString(), shares: [] });
         saveWallet();
         state.delivered = true;
         render();
       }, 'primary'),
+      button(t('printCopy'), () => printPatientCopy(state.issued), printed ? 'primary' : 'secondary'),
       button(t('download'), () => download(name, jwt)),
       button(t('copy'), (e) => copyText(jwt, e.currentTarget))),
     state.delivered && h('p', { class: 'note ok' }, t('delivered'), ' ', button(`${t('tabPatient')} →`, () => { state.tab = 'patient'; store.set('odp.tab', 'patient'); render(); }, 'link')),
@@ -628,6 +854,7 @@ function prescriptionItem(item) {
   try { credential = decodeJws(item.jwt).payload; } catch { return null; }
   const p = credential.credentialSubject?.prescription ?? {};
   const c = p.case ?? {};
+  const medication = p.prescriptionType === 'medication';
   const mine = credential.credentialSubject?.id === w.did;
   const { what, names } = workSummary(p);
   const sigEl = h('span', { class: 'pill' }, '…');
@@ -652,14 +879,15 @@ function prescriptionItem(item) {
         h('h3', null, what || '—'),
         sigEl),
       names && h('p', { class: 'muted' }, names),
+      medication && [medicationTable(p.medication?.items), h('p', { class: 'note' }, t('medForPharmacy', { ref: officialRef(p) }))],
       h('dl', { class: 'kv' },
         h('dt', null, t('prescribedBy')), h('dd', null, `${p.dentist?.name ?? ''} · ${p.dentist?.clinic?.name ?? ''}`),
         c.implants?.length ? [h('dt', null, t('implants')), h('dd', null, c.implants.map((i) => `${i.tooth}: ${[i.system, i.model].filter(Boolean).join(' ')}`).join(' · '))] : null,
         c.material ? [h('dt', null, t('material')), h('dd', null, [c.material.substructure, c.material.veneering].filter(Boolean).join(' · '))] : null,
-        h('dt', null, t('readyBy')), h('dd', null, fmtDate(c.dueDate)),
+        !medication && [h('dt', null, t('readyBy')), h('dd', null, fmtDate(c.dueDate))],
         deliveryText(p) ? [h('dt', null, t('patientDelivery')), h('dd', null, deliveryText(p))] : null,
-        h('dt', null, t('caseId')), h('dd', null, h('code', null, c.caseId))),
-      mine
+        !medication && [h('dt', null, t('caseId')), h('dd', null, h('code', null, c.caseId))]),
+      medication ? null : mine
         ? h('div', { class: 'share' },
           h('h4', null, t('chooseLab')),
           h('div', { class: 'with-btn' }, labInput, button(t('shareWithLab'), share, 'primary')),
@@ -673,8 +901,10 @@ function prescriptionItem(item) {
           button(t('download'), () => download(`share-${c.caseId}-${s.lab.replace(/\W+/g, '_')}.vp.jwt`, s.jwt), 'link'),
           button(t('copy'), (e) => copyText(s.jwt, e.currentTarget), 'link'))))) : null,
       h('details', null, h('summary', null, t('technical')), h('pre', { class: 'code' }, JSON.stringify(credential, null, 2))),
-      button(t('removeFromWallet'), () => { w.items = w.items.filter((i) => i !== item); saveWallet(); render(); }, 'link danger')),
-    h('div', { class: 'rx-side' }, shadeTooth(c.shade?.zones ?? {}),
+      h('div', { class: 'btns' },
+        button(t('printCopy'), () => printPatientCopy({ jwt: item.jwt, credential }), 'link'),
+        button(t('removeFromWallet'), () => { w.items = w.items.filter((i) => i !== item); saveWallet(); render(); }, 'link danger'))),
+    !medication && h('div', { class: 'rx-side' }, c.shade?.zones && shadeTooth(c.shade.zones),
       odontogram({ selected: c.teeth ?? [], implants: (c.implants ?? []).map((i) => i.tooth), readOnly: true })));
 }
 
@@ -730,6 +960,11 @@ function openInLab(jwt, labName) {
 function workOrder(r) {
   const p = r.prescription;
   if (!p) return null;
+  if (p.prescriptionType === 'medication') {
+    return card(t('workOrder'), h('div', null,
+      h('p', { class: 'note warn big' }, t('medNotForLab', { ref: officialRef(p) })),
+      medicationTable(p.medication?.items)), { tone: 'danger' });
+  }
   const c = p.case ?? {};
   const credId = r.credential?.id;
   const saved = state.lab.cases?.[credId];
@@ -746,7 +981,7 @@ function workOrder(r) {
   });
   const accept = () => {
     state.lab.cases = state.lab.cases ?? {};
-    state.lab.cases[credId] = { status, acceptedAt: new Date().toISOString(), caseId: c.caseId, dueDate: c.dueDate, workType: c.workType, teeth: c.teeth, jwt: r.receivedText };
+    state.lab.cases[credId] = { status, acceptedAt: new Date().toISOString(), caseId: c.caseId, dueDate: c.dueDate, workType: c.workType, teeth: c.teeth, arches: c.arches, jwt: r.receivedText };
     saveLab();
     render();
   };
@@ -771,9 +1006,9 @@ function workOrder(r) {
         c.occlusion?.antagonist ? [h('h4', null, t('occlusion')), h('p', null, t(`ant_${c.occlusion.antagonist}`))] : null,
         deliveryText(p) ? [h('h4', null, t('deliverTo')), h('p', null, deliveryText(p))] : null),
       h('div', null,
-        h('h4', null, `${t('teeth')}: ${formatTeeth(c.teeth ?? [])}`),
+        h('h4', null, `${t('teeth')}: ${formatTeeth(c.teeth ?? [])}${c.arches?.length ? ` · ${t('arches')}: ${archText(c.arches)}` : ''}`),
         odontogram({ selected: c.teeth ?? [], implants: (c.implants ?? []).map((i) => i.tooth), readOnly: true })),
-      h('div', { class: 'wo-shade' }, h('h4', null, t('shade')), shadeTooth(c.shade?.zones ?? {}), h('span', { class: 'muted tiny' }, GUIDE_NAMES[c.shade?.guide] ?? ''))),
+      c.shade?.zones ? h('div', { class: 'wo-shade' }, h('h4', null, t('shade')), shadeTooth(c.shade.zones), h('span', { class: 'muted tiny' }, GUIDE_NAMES[c.shade?.guide] ?? '')) : h('div')),
     c.implants?.length ? [h('h4', null, t('implants')), h('div', { class: 'table-wrap' }, h('table', { class: 'implants ro' },
       h('thead', null, h('tr', null, [t('tooth'), t('system'), t('model'), t('platform'), t('diameter'), t('length'), t('retention')].map((x) => h('th', null, x)))),
       h('tbody', null, c.implants.map((i) => h('tr', null, [i.tooth, i.system, i.model, i.platform, i.diameter, i.length, i.retention ? t(`ret_${i.retention}`) : ''].map((v) => h('td', null, v ?? '')))))))] : null,
@@ -796,7 +1031,7 @@ function verificationCard(r) {
   return card(t('verification'), h('div', null,
     h('p', { class: `note big ${r.ok ? 'ok' : 'warn'}` }, r.ok ? `✓ ${t('verifiedOk')}` : `✗ ${t('verifiedNotOk')}`),
     r.bareCredential && h('p', { class: 'note warn' }, t('bareCredential')),
-    h('ul', { class: 'checklist' }, checks.map((c) => h('li', { class: c.ok ? 'ok' : 'bad' }, h('span', { class: 'icon', 'aria-hidden': 'true' }, c.ok ? '✓' : '✗'), t(`chk_${c.id}`), c.id === 'audience' && !c.ok && c.params?.got ? h('span', { class: 'muted small' }, ` (${c.params.got})`) : null))),
+    h('ul', { class: 'checklist' }, checks.map((c) => h('li', { class: c.ok ? 'ok' : 'bad' }, h('span', { class: 'icon', 'aria-hidden': 'true' }, c.ok ? '✓' : '✗'), t(`chk_${c.id}`, { version: '', ...(c.params ?? {}) }), c.id === 'audience' && !c.ok && c.params?.got ? h('span', { class: 'muted small' }, ` (${c.params.got})`) : null))),
     !state.lab.name && h('p', { class: 'muted small' }, t('labNameHelp')),
     r.validation && findingsList(r.validation),
     r.issuer && h('dl', { class: 'kv' },
@@ -825,7 +1060,7 @@ function labPanel() {
       ? h('table', { class: 'inbox' },
         h('tbody', null, cases.map(([id, cs]) => h('tr', null,
           h('td', null, h('code', null, cs.caseId)),
-          h('td', null, `${t(`wt_${cs.workType}`)} · ${formatTeeth(cs.teeth ?? [])}`),
+          h('td', null, [cs.workType ? t(`wt_${cs.workType}`) : '—', cs.teeth?.length ? formatTeeth(cs.teeth) : null, cs.arches?.length ? archText(cs.arches) : null].filter(Boolean).join(' · ')),
           h('td', null, fmtDate(cs.dueDate)),
           h('td', null, h('span', { class: 'pill' }, t(`st_${cs.status}`))),
           h('td', null, button(t('open'), () => { state.labInput = cs.jwt; runVerify(); }, 'link'))))))

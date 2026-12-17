@@ -8,12 +8,15 @@
 // voice-note transcript, a handwritten note typed up). This turns that text,
 // in Catalan, Spanish or English, into a draft Open Dental Prescription and —
 // just as important — lists what is MISSING before a lab can start.
+// It recognises every custom-made device type of the format and, separately,
+// medication lines (whose patient copy must then be linked to the official
+// prescription).
 //
 // It is deliberately transparent and deterministic so anyone can audit it.
 // A language-model intake can implement the same contract:
 //   parseIntake(text, { today }) → { prescription, found[], missing[], guesses[] }
 
-import { expandRange, isFdiTooth, sortTeeth, sortTeethNumeric, UPPER, LOWER } from './fdi.js';
+import { expandRange, isFdiTooth, sortTeeth, sortTeethNumeric } from './fdi.js';
 
 const VITA = ['A1', 'A2', 'A3', 'A3.5', 'A4', 'B1', 'B2', 'B3', 'B4', 'C1', 'C2', 'C3', 'C4', 'D2', 'D3', 'D4'];
 
@@ -33,15 +36,36 @@ function blank(work, start, end) {
   return work.slice(0, start) + ' '.repeat(end - start) + work.slice(end);
 }
 
+// Order matters only for ties (same position): more specific phrases first.
 const WORK_TYPES = [
+  ['surgicalGuide', /\b(guia quirurgica|guies quirurgiques|guias quirurgicas|ferula quirurgica|ferules quirurgiques|surgical guides?|implant guides?)\b/g],
+  ['bleachingTray', /\b(ferul\w* de blanque\w*|cubet\w* de blanque\w*|bleaching trays?|blanquejament|blanqueamiento)\b/g],
+  ['sleepApneaDevice', /\b(apnea|apnees|apneas|roncopat\w*|antironc\w*|antironquid\w*|avancament mandibular|avance mandibular|mandibular advancement|dam|mad)\b/g],
+  ['retainer', /\b(retenidor\w*|retenedor\w*|retainers?|ferula de contencio|ferula de contencion|essix)\b/g],
+  ['sportsGuard', /\b(protector\w* (bucal|bucals|bucales|esportiu|esportius|deportivo|deportivos|dental)|mouth ?guards?|sports? guards?)\b/g],
+  ['splint', /\b(ferula|ferules|ferulas|splints?|night ?guards?|placa de descarrega|placa de descarga|protector nocturn\w*)\b/g],
+  ['partialDenture', /\b(esqueletic\w*|esqueletico\w*|protesis? parcial\w*|parcial removible|removible parcial|partial dentures?|cast partial)\b/g],
+  ['denture', /\b(protesis? (completa|completes|completas|total|totals|totales|removible|removibles|mucosoportada)|dentadura\w*|complete dentures?|full dentures?|dentures?|overdentures?|sobredentadura\w*)\b/g],
+  ['aligner', /\b(alineador|alineadors|alineadores|aligner|aligners)\b/g],
+  ['orthodonticAppliance', /\b(aparell\w* d'?ortodoncia|aparato\w* de ortodoncia|aparell removible|aparato removible|expansor\w*|disjuntor\w*|hyrax|quad.?helix|orthodontic appliances?|expanders?)\b/g],
+  ['customTray', /\b(cubetes?\s+ind\w*|cubetas?\s+individual\w*|custom trays?)\b/g],
+  ['inlayOnlay', /\b(incrustaci\w*|inlays?|onlays?|overlays?)\b/g],
+  ['veneer', /\b(carill\w*|faceta|facetes|facetas|veneers?)\b/g],
+  ['postAndCore', /\b(perno|pernos|espiga|espigues|espigas|munon colado|nucli colat|post and core|post-and-core)\b/g],
   ['bridge', /\b(pont|ponts|puente|puentes|bridge|bridges)\b/g],
   ['crown', /\b(corona|corones|coronas|crown|crowns|funda|fundes|fundas)\b/g],
-  ['denture', /\b(protesis?\s+(completa|removible|parcial|total|mucosoportada)|dentadura|esqueletic|esqueletico|denture|overdenture|sobredentadura)\b/g],
-  ['aligner', /\b(alineador|alineadors|alineadores|aligner|aligners)\b/g],
-  ['splint', /\b(ferula|ferules|ferulas|splint|night ?guard|placa de descarrega|placa de descarga|protector nocturn)\b/g],
-  ['customTray', /\b(cubetes?\s+ind\w*|cubetas?\s+individual\w*|custom trays?)\b/g],
+  ['diagnosticWaxUp', /\b(encerat\w*|encerado\w*|wax.?ups?|mock.?ups?)\b/g],
+  ['studyModel', /\b(model\w* d'?estudi|modelos? de estudio|study models?)\b/g],
+  ['maxillofacialProsthesis', /\b(obturador\w*|maxil.?lofacial|maxilofacial|maxillofacial|epitesi\w*|epitesis)\b/g],
   ['implantRestoration', /\b(pilar|pilars|pilares|abutment|abutments)\b/g],
 ];
+const PROVISIONAL_RE = /\b(provisional\w*|temporal|temporals|temporales|temporary)\b/;
+const ARCH_TYPES = ['denture', 'partialDenture', 'aligner', 'orthodonticAppliance', 'retainer', 'splint', 'sportsGuard', 'sleepApneaDevice', 'bleachingTray', 'customTray', 'studyModel'];
+const FIXED_TYPES = ['crown', 'bridge', 'implantRestoration', 'inlayOnlay', 'veneer', 'postAndCore', 'provisional'];
+
+// Medicines a dentist commonly prescribes (folded, accent-free spelling).
+const DRUG_RE = /\b(amoxicil(?:·l|l)?ina|amoxicillin|augmentine?|clavulan\w*|clindamicin\w*|clindamycin|azitromicin\w*|azithromycin|metronidazol\w*|espiramicin\w*|doxiciclin\w*|ibuprofen\w*|ibuprofe|paracetamol|acetaminophen|metamizol\w*|nolotil|dexketoprofe\w*|enantyum|naproxe\w*|diclofenac\w*|tramadol|codein\w*|clorhexidin\w*|chlorhexidine|dexametason\w*|prednison\w*|duraphat|lidocain\w*|benzocain\w*|omeprazol\w*)\b/g;
+
 
 const IMPLANT_RE = /\b(implant|implants|implante|implantes|implantosoportad\w*|implant-supported)\b/;
 
@@ -121,6 +145,46 @@ function findDates(f, today) {
   return out;
 }
 
+function findLicence(work) {
+  return /\b(?:n[o°º]?\s*\.?\s*)?(?:col\.?|colegiad[oa]|col\.legiat|col·legiat|collegiat)\s*(?:n[o°º]\.?\s*)?[:#]?\s*(\d{3,8})\b/.exec(work);
+}
+
+const cap = (x) => x.charAt(0).toUpperCase() + x.slice(1);
+const clean = (x) => x.replace(/\s+/g, ' ').trim();
+
+/** Medication lines → items { name, strength, form, dose, frequency, duration, asNeeded }. */
+function parseMedication(original, f) {
+  const hits = [...f.matchAll(DRUG_RE)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  // "amoxicil·lina-clavulànic" is one medicine: merge names that touch without digits in between
+  const names = [];
+  for (const h of hits) {
+    const prev = names[names.length - 1];
+    if (prev && h.start - prev.end <= 4 && !/\d/.test(f.slice(prev.end, h.start))) prev.end = h.end;
+    else names.push({ ...h });
+  }
+  return names.map((n, i) => {
+    const segEnd = i + 1 < names.length ? names[i + 1].start : f.length;
+    const seg = f.slice(n.end, segEnd);
+    const orig = original.slice(n.end, segEnd);
+    const pick = (re) => { const m = re.exec(seg); return m ? clean(orig.slice(m.index, m.index + m[0].length)) : undefined; };
+    const item = { name: cap(clean(original.slice(n.start, n.end))) };
+    const strength = pick(/\d+(?:[.,]\d+)?\s*(?:mg|mcg|g|%)(?![a-z])/);
+    const bare = /^\s*(\d{3,4})(?!\s*(?:mg|mcg|g|%|ml|h\b|hores|horas|hours|dies|dias|days))/.exec(seg);
+    if (strength) item.strength = strength; else if (bare) item.strength = `${bare[1]} mg`;
+    const form = pick(/\b(comprimit\w*|comprimido\w*|tablets?|capsul\w*|sobres?|colutori\w*|colutorio\w*|mouthwash|gel|pomada|xarop\w*|jarabe|suspensi\w*)\b/);
+    if (form) item.form = form;
+    const dose = pick(/\b\d+(?:[.,]\d+)?\s*(?:comprimit\w*|comprimido\w*|tablets?|capsul\w*|ml|sobres?|gotes|gotas|drops)\b/);
+    if (dose) item.dose = dose;
+    const frequency = pick(/(?:\bcada|\bevery|\bc\/)\s*\d+\s*(?:h|hores|horas|hours|hrs?)\b|\b\d+\s*(?:vegades|veces|times)\s*(?:al|a|per)\s*(?:dia|day)\b/);
+    if (frequency) item.frequency = frequency;
+    const duration = pick(/\b\d+\s*(?:dies|dias|days|setmanes|semanas|weeks)\b/);
+    if (duration) item.duration = duration;
+    const asNeeded = pick(/\b(si (?:hi ha )?dolor|si cal|si precisa|si es necesario|if needed|as needed|a demanda|en cas de dolor|en caso de dolor)\b/);
+    if (asNeeded) { item.asNeeded = true; item.instructions = asNeeded; }
+    return item;
+  });
+}
+
 /**
  * @param {string} text  free text as received from the clinic
  * @param {{today?: Date}} [opts]
@@ -135,6 +199,35 @@ export function parseIntake(text, { today = new Date() } = {}) {
   const c = {};
   const dentist = {};
 
+  // 0. Which kind of prescription is this? A device mention wins; medicines alone → medication copy.
+  let first = null;
+  for (const [type, re] of WORK_TYPES) {
+    re.lastIndex = 0;
+    const m = re.exec(f);
+    if (m && (!first || m.index < first.index)) first = { type, index: m.index };
+  }
+  DRUG_RE.lastIndex = 0;
+  const drugsMentioned = DRUG_RE.test(f);
+  DRUG_RE.lastIndex = 0;
+  const implantsMentioned = IMPLANT_RE.test(f);
+  if (drugsMentioned && !first && !implantsMentioned) {
+    const lic = findLicence(work);
+    if (lic) { dentist.licenseNumber = lic[1]; found.push({ field: 'dentist.licenseNumber', value: lic[1] }); }
+    const items = parseMedication(original, f);
+    for (const it of items) found.push({ field: 'medication.items', value: [it.name, it.strength, it.dose, it.frequency, it.duration].filter(Boolean).join(' · ') });
+    missing.push('officialPrescription');
+    if (items.some((it) => !it.dose || (!it.frequency && !it.asNeeded) || !it.duration)) missing.push('medicationDetails');
+    return {
+      prescription: { prescriptionType: 'medication', medication: { items, notes: original.trim() }, ...(Object.keys(dentist).length ? { dentist } : {}) },
+      kind: 'medication',
+      implantsMentioned: false,
+      alsoMedication: false,
+      found,
+      missing,
+      guesses,
+    };
+  }
+
   // 1. Dates (due date = the latest one mentioned).
   const dates = findDates(f, today);
   for (const d of dates) work = blank(work, d.start, d.end);
@@ -145,7 +238,7 @@ export function parseIntake(text, { today = new Date() } = {}) {
   }
 
   // 2. Licence number of the prescriber ("Nº Col. 12345", "colegiado 12345").
-  const lic = /\b(?:n[o°º]?\s*\.?\s*)?(?:col\.?|colegiad[oa]|col\.legiat|col·legiat|collegiat)\s*(?:n[o°º]\.?\s*)?[:#]?\s*(\d{3,8})\b/.exec(work);
+  const lic = findLicence(work);
   if (lic) {
     dentist.licenseNumber = lic[1];
     found.push({ field: 'dentist.licenseNumber', value: lic[1] });
@@ -183,16 +276,12 @@ export function parseIntake(text, { today = new Date() } = {}) {
     found.push({ field: 'case.shade', value: [zones.cervical, zones.middle, zones.incisal].join(' / ') });
   }
 
-  // 5. Work type (the first one mentioned wins).
-  let first = null;
-  for (const [type, re] of WORK_TYPES) {
-    re.lastIndex = 0;
-    const m = re.exec(f);
-    if (m && (!first || m.index < first.index)) first = { type, index: m.index };
-  }
-  const implantsMentioned = IMPLANT_RE.test(f);
+  // 5. Work type (the first one mentioned wins; "provisional/temporal" turns a crown or bridge into a provisional).
   if (!first && implantsMentioned) first = { type: 'implantRestoration' };
-  if (first) { c.workType = first.type; found.push({ field: 'case.workType', value: first.type }); }
+  if (first) {
+    c.workType = (['crown', 'bridge'].includes(first.type) && PROVISIONAL_RE.test(f)) ? 'provisional' : first.type;
+    found.push({ field: 'case.workType', value: c.workType });
+  }
 
   // 6. Teeth: ranges ("de 13 a 15", "13-15", "from 13 to 15"), then single teeth.
   let teeth = [];
@@ -202,16 +291,15 @@ export function parseIntake(text, { today = new Date() } = {}) {
     work = blank(work, m.index, m.index + m[0].length);
   }
   for (const m of work.matchAll(/\b([1-4][1-8])\b/g)) teeth.push(Number(m[1]));
-  if (!teeth.length && ['denture', 'aligner', 'splint', 'customTray'].includes(c.workType)) {
-    const up = /\b(superior|upper|maxil\w*|dalt|arriba)\b/.test(f);
-    const low = /\b(inferior|lower|mandibul\w*|baix|abajo)\b/.test(f);
-    const both = /\b(ambdues|ambas|both|bimaxil\w*)\b/.test(f);
-    if (both || (up && low)) teeth = [...UPPER, ...LOWER];
-    else if (up) teeth = [...UPPER];
-    else if (low) teeth = [...LOWER];
-  }
   teeth = sortTeeth(teeth.filter(isFdiTooth)); // chart order, used for the bridge-ends guess below
   if (teeth.length) { c.teeth = sortTeethNumeric(teeth); found.push({ field: 'case.teeth', value: c.teeth.join(', ') }); }
+  if (ARCH_TYPES.includes(c.workType)) {
+    const up = /\b(superior|superiors|superiores|upper|maxil\w*|dalt|arriba)\b/.test(f);
+    const low = /\b(inferior|inferiors|inferiores|lower|mandibul\w*|baix|abajo)\b/.test(f);
+    const both = /\b(ambdues|ambdos|ambas|ambos|both|bimaxil\w*|totes dues|las dos)\b/.test(f);
+    const arches = both || (up && low) ? ['upper', 'lower'] : up ? ['upper'] : low ? ['lower'] : [];
+    if (arches.length) { c.arches = arches; found.push({ field: 'case.arches', value: arches.join(', ') }); }
+  }
 
   // 7. Material.
   for (const [name, re] of MATERIALS) {
@@ -242,7 +330,7 @@ export function parseIntake(text, { today = new Date() } = {}) {
     if (c.workType === 'bridge' && teeth.length >= 2) {
       positions = sortTeethNumeric([teeth[0], teeth[teeth.length - 1]]);
       guesses.push({ field: 'case.implants', reason: 'bridgeEnds', value: positions.join(', ') });
-    } else if (['crown', 'implantRestoration'].includes(c.workType) && teeth.length) {
+    } else if (['crown', 'implantRestoration', 'surgicalGuide', 'provisional'].includes(c.workType) && teeth.length) {
       positions = sortTeethNumeric(teeth);
     }
     c.implants = positions.map((tooth) => ({
@@ -267,16 +355,19 @@ export function parseIntake(text, { today = new Date() } = {}) {
 
   // 10. What a lab still needs.
   if (!c.workType) missing.unshift('workType');
-  if (!c.teeth) missing.push('teeth');
+  if (!c.teeth && !c.arches) missing.push(ARCH_TYPES.includes(c.workType) ? 'arches' : 'teeth');
   if (!c.dueDate) missing.push('dueDate');
-  if (['bridge', 'crown', 'implantRestoration'].includes(c.workType)) {
-    if (!c.shade) missing.push('shade');
+  if (FIXED_TYPES.includes(c.workType)) {
+    if (!c.shade && c.workType !== 'postAndCore') missing.push('shade');
     if (!c.material) missing.push('material');
   }
+  if (c.workType === 'surgicalGuide') missing.push('cbctAndScan');
 
   c.notes = original.trim();
   return {
-    prescription: { case: c, ...(Object.keys(dentist).length ? { dentist } : {}) },
+    prescription: { prescriptionType: 'customDevice', case: c, ...(Object.keys(dentist).length ? { dentist } : {}) },
+    kind: 'customDevice',
+    alsoMedication: drugsMentioned,
     implantsMentioned: Boolean(implantsMentioned || system),
     found,
     missing,

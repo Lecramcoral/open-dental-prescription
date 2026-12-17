@@ -23,7 +23,7 @@ jobs:
       - run: npm ci
       - name: Unit tests (schema, intake, credentials)
         run: npm test
-      - name: Validate the published example against the JSON Schema
-        run: node tools/validate.mjs ../docs/example-prescription.json
+      - name: Validate the published examples against the JSON Schema
+        run: node tools/validate.mjs ../docs/example-prescription.json ../docs/example-surgical-guide.json ../docs/example-medication.json
       - name: Build the app bundle
         run: npm run build
