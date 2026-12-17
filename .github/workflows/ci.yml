@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: reference
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: reference/package-lock.json
+      - run: npm ci
+      - name: Unit tests (schema, intake, credentials)
+        run: npm test
+      - name: Validate the published example against the JSON Schema
+        run: node tools/validate.mjs ../docs/example-prescription.json
+      - name: Build the app bundle
+        run: npm run build

@@ -5,9 +5,10 @@
 # and from the Odontechs Dental Case Schema (case ontology).
 #
 # Licence: CC BY 4.0 (this schema and its documentation).
-# Reference code: Apache 2.0 or MPL 2.0 (to be confirmed).
-# This file is a human-readable conceptual model in YAML; the published version
-# will be JSON Schema + a W3C Verifiable Credential context.
+# Reference code (/reference): MPL 2.0.
+# This file is the human-readable conceptual model. The machine-readable version
+# is open-dental-prescription-0.1.schema.json (JSON Schema 2020-12), used by the
+# reference implementation in /reference; a W3C Verifiable Credential context follows.
 #
 # Human-facing labels quoted in the notes ("cubetes ind.", "prova metall"…) are the
 # Catalan terms printed on the paper form; field keys are English.

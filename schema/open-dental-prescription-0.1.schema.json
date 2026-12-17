@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Lecramcoral/open-dental-prescription/main/schema/open-dental-prescription-0.1.schema.json",
+  "title": "Open Dental Prescription — v0.1 (draft)",
+  "description": "Machine-readable version of schema-v0.1.draft.yaml. A dental prescription written by a dentist for a dental laboratory, designed to be held by the patient. Licence: CC BY 4.0. Extensions: any object may carry extra members whose names start with 'x-'.",
+  "type": "object",
+  "required": ["meta", "dentist", "case", "consent"],
+  "additionalProperties": false,
+  "patternProperties": { "^x-": {}, "^\\$comment$": { "type": "string" } },
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["schema", "version"],
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "properties": {
+        "schema": { "const": "open-dental-prescription" },
+        "version": { "type": "string", "pattern": "^0\\.1\\.[0-9]+(-[0-9A-Za-z.-]+)?$" },
+        "language": { "enum": ["ca", "es", "en"], "description": "Language of the free-text fields." }
+      }
+    },
+
+    "dentist": {
+      "type": "object",
+      "description": "The prescriber.",
+      "required": ["name", "licenseNumber", "clinic"],
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "properties": {
+        "name": { "$ref": "#/$defs/text" },
+        "licenseNumber": { "$ref": "#/$defs/text", "description": "Professional licence number ('Nº Col.' on the paper form). Required here; the paper form usually leaves it blank." },
+        "clinic": {
+          "type": "object",
+          "required": ["name"],
+          "additionalProperties": false,
+          "patternProperties": { "^x-": {} },
+          "properties": {
+            "name": { "$ref": "#/$defs/text" },
+            "address": { "type": "string" },
+            "taxId": { "type": "string" }
+          }
+        }
+      }
+    },
+
+    "patient": {
+      "type": "object",
+      "description": "The laboratory only needs a verified identifier, not the medical history.",
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "properties": {
+        "displayName": { "type": "string", "description": "Pseudonymised name or initials." },
+        "localReference": { "type": "string", "description": "Clinic's internal chart number." },
+        "verifiedBy": { "type": "string", "description": "Identifier of the patient's wallet (e.g. a DID) to which the credential is issued." }
+      }
+    },
+
+    "case": {
+      "type": "object",
+      "required": ["caseId", "receivedAt", "dueDate", "workType", "teeth"],
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "properties": {
+        "caseId": { "$ref": "#/$defs/text" },
+        "receivedAt": { "type": "string", "format": "date", "description": "'Data entrada' on paper." },
+        "dueDate": { "type": "string", "format": "date", "description": "'Data sortida' on paper — almost always blank there; required here." },
+        "priority": { "enum": ["routine", "urgent"] },
+        "workType": { "enum": ["bridge", "crown", "implantRestoration", "denture", "aligner", "splint", "customTray", "other"] },
+        "teeth": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/fdiTooth" }
+        },
+        "shade": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": { "^x-": {} },
+          "properties": {
+            "guide": { "enum": ["vitaClassical", "vitaMaster", "chromascop", "other"], "default": "vitaClassical" },
+            "zones": {
+              "type": "object",
+              "description": "The paper diagram splits the tooth into three zones.",
+              "additionalProperties": false,
+              "properties": {
+                "cervical": { "type": "string" },
+                "middle": { "type": "string" },
+                "incisal": { "type": "string" }
+              }
+            },
+            "characterizations": { "type": "array", "items": { "type": "string" } }
+          },
+          "if": {
+            "anyOf": [
+              { "type": "object", "not": { "type": "object", "required": ["guide"] } },
+              { "type": "object", "properties": { "guide": { "const": "vitaClassical" } } }
+            ]
+          },
+          "then": {
+            "properties": {
+              "zones": {
+                "type": "object",
+                "properties": {
+                  "cervical": { "$ref": "#/$defs/vitaClassicalShade" },
+                  "middle": { "$ref": "#/$defs/vitaClassicalShade" },
+                  "incisal": { "$ref": "#/$defs/vitaClassicalShade" }
+                }
+              }
+            }
+          }
+        },
+        "material": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": { "^x-": {} },
+          "properties": {
+            "substructure": { "type": "string", "minLength": 1, "description": "e.g. metal, zirconia, PFM, lithium disilicate, PMMA." },
+            "veneering": { "type": "string" }
+          }
+        },
+        "implants": {
+          "type": "array",
+          "description": "THE gap on paper: 'on implants' with no references. One entry per implant.",
+          "items": { "$ref": "#/$defs/implant" }
+        },
+        "occlusion": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "antagonist": { "enum": ["natural", "restoration", "unknown"] },
+            "scheme": { "type": "string" }
+          }
+        },
+        "stages": {
+          "type": "object",
+          "description": "Try-in calendar, using the vocabulary of the paper form.",
+          "additionalProperties": false,
+          "properties": {
+            "customTrays": { "type": "string", "format": "date" },
+            "metal": { "type": "string", "format": "date" },
+            "metalTryIn": { "type": "string", "format": "date" },
+            "biscuitTryIn": { "type": "string", "format": "date" },
+            "frameworkTryIn": { "type": "string", "format": "date" },
+            "verticalDimensionTryIn": { "type": "string", "format": "date" },
+            "aestheticTryIns": { "type": "array", "maxItems": 3, "items": { "type": "string", "format": "date" } }
+          }
+        },
+        "notes": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "$comment": "Fixed restorations must say what they are made of.",
+          "if": { "type": "object", "properties": { "workType": { "enum": ["bridge", "crown", "implantRestoration"] } }, "required": ["workType"] },
+          "then": { "required": ["material"], "properties": { "material": { "type": "object", "required": ["substructure"] } } }
+        },
+        {
+          "$comment": "An implant restoration must carry the implant references.",
+          "if": { "type": "object", "properties": { "workType": { "const": "implantRestoration" } }, "required": ["workType"] },
+          "then": { "required": ["implants"], "properties": { "implants": { "type": "array", "minItems": 1 } } }
+        }
+      ]
+    },
+
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "format", "reference", "hash"],
+        "additionalProperties": false,
+        "patternProperties": { "^x-": {} },
+        "properties": {
+          "kind": { "enum": ["intraoralScan", "photo", "radiograph", "designFile", "other"] },
+          "format": { "enum": ["stl", "ply", "obj", "jpg", "png", "dcm", "pdf", "other"] },
+          "reference": { "type": "string", "minLength": 1, "description": "Where the file can be fetched (URI) or its file name when it travels alongside." },
+          "hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "File integrity: the lab recomputes it on receipt." }
+        }
+      }
+    },
+
+    "signature": {
+      "type": "object",
+      "description": "Informative. In the reference implementation the proof is the W3C Verifiable Credential that wraps this document (JOSE, ES256).",
+      "patternProperties": { "^\\$comment$": { "type": "string" }, "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string" },
+        "issuer": { "type": "string" },
+        "subject": { "type": "string" }
+      }
+    },
+
+    "traceability": {
+      "type": "object",
+      "description": "MDR requirement for custom-made devices.",
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "properties": {
+        "manufacturedBy": { "type": "string" },
+        "materialsUsed": { "type": "array", "items": { "type": "string" } },
+        "status": { "enum": ["received", "inProduction", "inTryIn", "delivered"] }
+      }
+    },
+
+    "consent": {
+      "type": "object",
+      "required": ["patientCopyIssued"],
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "properties": {
+        "patientCopyIssued": { "type": "boolean", "description": "The standard requires that the patient receives their copy." },
+        "dataProcessing": { "type": "string", "format": "uri" }
+      }
+    }
+  },
+
+  "$defs": {
+    "text": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "fdiTooth": {
+      "description": "Permanent tooth in FDI two-digit notation: quadrant 1–4, tooth 1–8.",
+      "type": "integer",
+      "enum": [18, 17, 16, 15, 14, 13, 12, 11, 21, 22, 23, 24, 25, 26, 27, 28, 48, 47, 46, 45, 44, 43, 42, 41, 31, 32, 33, 34, 35, 36, 37, 38]
+    },
+    "vitaClassicalShade": {
+      "type": "string",
+      "enum": ["A1", "A2", "A3", "A3.5", "A4", "B1", "B2", "B3", "B4", "C1", "C2", "C3", "C4", "D2", "D3", "D4"]
+    },
+    "implant": {
+      "type": "object",
+      "required": ["tooth", "system", "model"],
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "properties": {
+        "tooth": { "$ref": "#/$defs/fdiTooth" },
+        "system": { "$ref": "#/$defs/text", "description": "Brand / implant system." },
+        "model": { "$ref": "#/$defs/text", "description": "Implant reference." },
+        "platform": { "type": "string" },
+        "diameter": { "type": "string" },
+        "length": { "type": "string" },
+        "retention": { "enum": ["screwRetained", "cementRetained"] }
+      }
+    }
+  }
+}
